@@ -25,6 +25,7 @@ import (
 	"github.com/ia-dev-sindireceita/payment/internal/adapters/adminweb"
 	"github.com/ia-dev-sindireceita/payment/internal/adapters/bank"
 	"github.com/ia-dev-sindireceita/payment/internal/adapters/bank/c6"
+	"github.com/ia-dev-sindireceita/payment/internal/adapters/bank/sicoob"
 	consoleauthstore "github.com/ia-dev-sindireceita/payment/internal/adapters/consoleauth"
 	httpadapter "github.com/ia-dev-sindireceita/payment/internal/adapters/http"
 	"github.com/ia-dev-sindireceita/payment/internal/adapters/messaging/inmemory"
@@ -551,15 +552,11 @@ func run() error {
 // grants on the token, and the in-memory stub has no PSP. Nil for the stub, which makes
 // the route answer 503: melhor dizer "não sei" do que afirmar que a empresa pode cobrar
 // de um jeito que o banco vai recusar.
+//
+// Com mais de um banco, a leitura segue o banco resolvido para a requisição
+// (bank.CapabilityRouter). Continua nil quando nenhum banco ligado sabe responder.
 func bankCapabilityReader(registry *bank.Registry) ports.BankCapabilityReader {
-	set, ok := registry.Get(ports.BankIDC6)
-	if !ok || set.Pix == nil {
-		return nil
-	}
-	// Mesma travessia que recurrenceReaders faz: o provider real do C6 é quem sabe
-	// responder, e o stub simplesmente não satisfaz a interface.
-	reader, _ := set.Pix.(ports.BankCapabilityReader)
-	return reader
+	return bank.NewCapabilityRouter(registry)
 }
 
 // runWebhookReconcileWorker drives the B2 webhook-reconcile sweep on a fixed interval
@@ -713,7 +710,7 @@ func newBankRegistry(cfg config.Config, creds ports.CredentialStore, certs c6.Ce
 		if err := reg.Register(ports.BankIDC6, buildProviderSet(stub, stub)); err != nil {
 			return nil, err
 		}
-		return reg, nil
+		return reg, registerSicoob(reg, cfg.Sicoob, creds)
 	}
 	c6cfg := c6.Config{
 		BaseURL:            cfg.C6.BaseURL,
@@ -751,7 +748,38 @@ func newBankRegistry(cfg config.Config, creds ports.CredentialStore, certs c6.Ce
 	if err := reg.Register(ports.BankIDC6, buildProviderSet(bank.NewPixSettlementProvider(c6p, c6p), c6p)); err != nil {
 		return nil, err
 	}
-	return reg, nil
+	return reg, registerSicoob(reg, cfg.Sicoob, creds)
+}
+
+// registerSicoob wires the Sicoob adapter when its platform certificate is
+// configured. Unconfigured is not an error — the bank simply is not routable, and a
+// Sicoob credential written meanwhile stays inert (the per-request selector only
+// accepts wired banks). A configured-but-broken certificate (unreadable, expired,
+// key mismatch) fails the boot closed: a gateway that starts and then refuses every
+// Sicoob charge is worse than one that does not start.
+func registerSicoob(reg *bank.Registry, cfg config.SicoobConfig, creds ports.CredentialStore) error {
+	if !cfg.Enabled() {
+		return nil
+	}
+	httpc, err := sicoob.PlatformMTLSClient(cfg.ClientCertPath, cfg.ClientKeyPath, cfg.Timeout, nil)
+	if err != nil {
+		return err
+	}
+	p, err := sicoob.New(sicoob.Config{
+		BaseURL:            cfg.BaseURL,
+		TokenURL:           cfg.TokenURL,
+		PixScope:           cfg.PixScope,
+		HTTPClient:         httpc,
+		Timeout:            cfg.Timeout,
+		RateLimitPerSecond: cfg.RateLimitRPS,
+		RateLimitBurst:     cfg.RateLimitBurst,
+		MaxRetries:         cfg.MaxRetries,
+	}, creds)
+	if err != nil {
+		return err
+	}
+	log.Print("api: Sicoob adapter wired (platform-certificate mTLS)")
+	return reg.Register(ports.BankIDSicoob, buildProviderSet(bank.NewPixSettlementProvider(p, p), p))
 }
 
 // buildProviderSet assembles one bank's ProviderSet from its generic BankProvider
