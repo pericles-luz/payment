@@ -22,7 +22,14 @@ import urllib.request
 VAULT_ADDR = "https://172.18.2.63:8200"
 CA_FILE = "/etc/payment/vault-ca.crt"
 
-PEMS = {"C6_CLIENT_CERT_PEM": "c6/client.crt", "C6_CLIENT_KEY_PEM": "c6/client.key"}
+PEMS = {
+    "C6_CLIENT_CERT_PEM": "c6/client.crt",
+    "C6_CLIENT_KEY_PEM": "c6/client.key",
+    # Certificado da PLATAFORMA (e-CNPJ da Verz) para o mTLS do Sicoob. Ausente no
+    # cofre = adaptador Sicoob desligado.
+    "SICOOB_CLIENT_CERT_PEM": "sicoob/client.crt",
+    "SICOOB_CLIENT_KEY_PEM": "sicoob/client.key",
+}
 
 
 def die(msg):
@@ -84,9 +91,10 @@ def main():
         die("segredo sem PAYMENT_BANK_VAULT_KEY — recusando subir sem KEK")
 
     # mode= em makedirs sofre o umask; o chmod explicito e o que garante 0700.
-    os.makedirs(os.path.join(dest, "c6"), mode=0o700, exist_ok=True)
+    for sub in ("c6", "sicoob"):
+        os.makedirs(os.path.join(dest, sub), mode=0o700, exist_ok=True)
+        os.chmod(os.path.join(dest, sub), 0o700)
     os.chmod(dest, 0o700)
-    os.chmod(os.path.join(dest, "c6"), 0o700)
 
     n_pems = 0
     for key, rel in PEMS.items():
@@ -102,6 +110,11 @@ def main():
     # processo aponta para um arquivo que nao existe.
     data["PAYMENT_C6_CLIENT_CERT"] = os.path.join(dest, PEMS["C6_CLIENT_CERT_PEM"])
     data["PAYMENT_C6_CLIENT_KEY"] = os.path.join(dest, PEMS["C6_CLIENT_KEY_PEM"])
+    # O Sicoob so e ligado quando o par existe no cofre: sem as variaveis o adaptador
+    # fica desligado, em vez de o boot falhar procurando um arquivo que nao veio.
+    if data.get("SICOOB_CLIENT_CERT_PEM") and data.get("SICOOB_CLIENT_KEY_PEM"):
+        data["PAYMENT_SICOOB_CLIENT_CERT"] = os.path.join(dest, PEMS["SICOOB_CLIENT_CERT_PEM"])
+        data["PAYMENT_SICOOB_CLIENT_KEY"] = os.path.join(dest, PEMS["SICOOB_CLIENT_KEY_PEM"])
 
     lines = []
     for k in sorted(data):

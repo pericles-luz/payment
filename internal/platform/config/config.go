@@ -132,6 +132,9 @@ type Config struct {
 	// per-environment and resolved from config (never hard-coded). The per-tenant
 	// OAuth2 credentials live in BankCreds / the secret store, not here.
 	C6 C6Config
+	// Sicoob configures the Sicoob adapter (platform-certificate mTLS). Disabled
+	// unless the platform certificate paths are set.
+	Sicoob SicoobConfig
 	// ConsoleUsername is the single fixed operator login for the self-contained
 	// console login (ADR-0001 Opção B, SIN-69265). It is config (not hard-coded in
 	// the domain) so a deployment can rename the operator without a code change.
@@ -233,6 +236,28 @@ type C6Config struct {
 	MaxRetries     int
 }
 
+// SicoobConfig configures the Sicoob adapter. Unlike C6, the mTLS certificate is
+// the PLATFORM's (the software house's e-CNPJ), one for every cooperado; tenants
+// hold only a client_id. The adapter is wired only when both certificate paths are
+// set (PAYMENT_SICOOB_CLIENT_CERT / _KEY) — the private key lives only in that
+// file, never in an env value (threat C1). Empty URLs select production.
+type SicoobConfig struct {
+	BaseURL        string
+	TokenURL       string
+	PixScope       string
+	ClientCertPath string
+	ClientKeyPath  string
+	Timeout        time.Duration
+	RateLimitRPS   float64
+	RateLimitBurst int
+	MaxRetries     int
+}
+
+// Enabled reports whether the Sicoob adapter should be wired.
+func (c SicoobConfig) Enabled() bool {
+	return c.ClientCertPath != "" || c.ClientKeyPath != ""
+}
+
 // FromEnv builds a Config from environment variables, applying safe defaults.
 func FromEnv() Config {
 	logger := slog.Default()
@@ -284,6 +309,17 @@ func FromEnv() Config {
 			RateLimitRPS:       getenvFloat("PAYMENT_C6_RATE_LIMIT_RPS", 0),
 			RateLimitBurst:     getenvInt("PAYMENT_C6_RATE_LIMIT_BURST", 0),
 			MaxRetries:         getenvIntSigned("PAYMENT_C6_MAX_RETRIES", 0),
+		},
+		Sicoob: SicoobConfig{
+			BaseURL:        strings.TrimSpace(os.Getenv("PAYMENT_SICOOB_BASE_URL")),
+			TokenURL:       strings.TrimSpace(os.Getenv("PAYMENT_SICOOB_TOKEN_URL")),
+			PixScope:       strings.TrimSpace(os.Getenv("PAYMENT_SICOOB_PIX_SCOPE")),
+			ClientCertPath: os.Getenv("PAYMENT_SICOOB_CLIENT_CERT"),
+			ClientKeyPath:  os.Getenv("PAYMENT_SICOOB_CLIENT_KEY"),
+			Timeout:        getenvDuration("PAYMENT_SICOOB_TIMEOUT", 15*time.Second),
+			RateLimitRPS:   getenvFloat("PAYMENT_SICOOB_RATE_LIMIT_RPS", 0),
+			RateLimitBurst: getenvInt("PAYMENT_SICOOB_RATE_LIMIT_BURST", 0),
+			MaxRetries:     getenvIntSigned("PAYMENT_SICOOB_MAX_RETRIES", 0),
 		},
 		WebhookReconcile:         getenvBool("PAYMENT_WEBHOOK_RECONCILE", false),
 		WebhookReconcileInterval: getenvDuration("PAYMENT_WEBHOOK_RECONCILE_INTERVAL", 5*time.Minute),
