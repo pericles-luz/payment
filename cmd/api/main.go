@@ -115,6 +115,12 @@ func run() error {
 		svcWebhookRegistrar = set.ServiceWebhook
 		webhookDeregistrar = set.WebhookDeregistrar
 	}
+	// The Sicoob PIX callback joins the SAME registration service (one ref per
+	// tenant, see WithBankPixRegistrar). Nil when the Sicoob is not wired.
+	var sicoobWebhookRegistrar ports.PixWebhookRegistrar
+	if set, ok := registry.Get(ports.BankIDSicoob); ok {
+		sicoobWebhookRegistrar = set.PixWebhook
+	}
 	// The per-port routers dispatch each request to the bank resolved at the HTTP
 	// boundary (carried on the context). The application services depend on these,
 	// not on a single bank instance, so adding a bank is a wiring change only.
@@ -403,7 +409,8 @@ func run() error {
 		WithTenants(store).
 		WithRecurrenceRegistrar(recWebhookRegistrar).
 		WithServiceRegistrar(svcWebhookRegistrar,
-			c6.ServiceCheckout, c6.ServiceBankSlip, c6.ServiceBankSlipPix)
+			c6.ServiceCheckout, c6.ServiceBankSlip, c6.ServiceBankSlipPix).
+		WithBankPixRegistrar(ports.BankIDSicoob, sicoobWebhookPathPrefix, sicoobWebhookRegistrar)
 
 	// NFS-e (padrão nacional). Off unless PAYMENT_NFSE_ENABLED; a half-configured
 	// feature fails the boot rather than answering 503 forever.
@@ -757,6 +764,10 @@ func newBankRegistry(cfg config.Config, creds ports.CredentialStore, certs c6.Ce
 // accepts wired banks). A configured-but-broken certificate (unreadable, expired,
 // key mismatch) fails the boot closed: a gateway that starts and then refuses every
 // Sicoob charge is worse than one that does not start.
+// sicoobWebhookPathPrefix is the inbound Sicoob callback prefix; it must match the
+// route mounted by the HTTP adapter (/webhooks/sicoob/{tenantRef}).
+const sicoobWebhookPathPrefix = "/webhooks/sicoob/"
+
 func registerSicoob(reg *bank.Registry, cfg config.SicoobConfig, creds ports.CredentialStore) error {
 	if !cfg.Enabled() {
 		return nil

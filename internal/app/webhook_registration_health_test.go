@@ -128,7 +128,7 @@ func TestRegistrationStateAgreesWithClassifier(t *testing.T) {
 		{"https://elsewhere.test/webhooks/c6/" + active, registrationStale},
 	}
 	for _, tc := range cases {
-		if got := s.registrationState(context.Background(), healthTenant, tc.url); got != tc.want {
+		if got := s.registrationState(context.Background(), healthTenant, webhookCallbackPathPrefix, tc.url); got != tc.want {
 			t.Fatalf("registrationState(%q) = %v, want %v", tc.url, got, tc.want)
 		}
 	}

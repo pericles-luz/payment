@@ -843,6 +843,10 @@ func (s *Server) Router() http.Handler {
 	r.Group(func(r chi.Router) {
 		r.Use(webhookLimiter.middleware(func(req *http.Request) string { return "ip:" + clientIP(req) }))
 		r.Post("/webhooks/c6/{tenantRef}", s.handleC6Webhook)
+		// Sicoob (BACEN webhook-by-key): the same per-tenant ref; the BACEN contract
+		// appends "/pix" to the registered URL, so both forms are accepted.
+		r.Post("/webhooks/sicoob/{tenantRef}", s.handleSicoobWebhook)
+		r.Post("/webhooks/sicoob/{tenantRef}/pix", s.handleSicoobWebhook)
 	})
 
 	// Depois de TUDO registrado, e não antes: é a árvore montada que diz quais são

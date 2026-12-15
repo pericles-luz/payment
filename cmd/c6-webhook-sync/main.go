@@ -35,6 +35,7 @@ import (
 	"strings"
 
 	"github.com/ia-dev-sindireceita/payment/internal/adapters/bank/c6"
+	"github.com/ia-dev-sindireceita/payment/internal/adapters/bank/sicoob"
 	"github.com/ia-dev-sindireceita/payment/internal/adapters/secret"
 	"github.com/ia-dev-sindireceita/payment/internal/adapters/system"
 	"github.com/ia-dev-sindireceita/payment/internal/app"
@@ -45,6 +46,9 @@ import (
 )
 
 const callbackPathPrefix = "/webhooks/c6/"
+
+// sicoobCallbackPathPrefix is the Sicoob inbound prefix (cmd/api mounts the same).
+const sicoobCallbackPathPrefix = "/webhooks/sicoob/"
 
 // defaultCallbackBaseURL mirrors cmd/api and cmd/register-webhook; overridable with
 // PAYMENT_WEBHOOK_BASE_URL so staging and production agree with the running service.
@@ -131,9 +135,33 @@ func run() error {
 		base = defaultCallbackBaseURL
 	}
 
+	// The ref store keeps ONE active ref per tenant: the mint below revokes the ref the
+	// tenant's Sicoob webhook carries. So a tenant that also receives by Sicoob has its
+	// Sicoob callback re-registered here too — and without the Sicoob configured, the
+	// tool refuses to mint rather than silently cut that bank off.
+	sicoobKey, sicoobProv, err := sicoobChannel(ctx, cfg.Sicoob, credVault, tenantID)
+	if err != nil {
+		return err
+	}
+	if sicoobKey != "" {
+		fmt.Printf("chave Sicoob : %s (recadastrada junto)\n", maskKey(sicoobKey))
+	}
+
 	if dryRun {
 		fmt.Println("\n-- dry-run: nada sera mintado nem registrado --")
 		reportCurrent(ctx, provider, refStore, base, tenantID, chave)
+		if sicoobKey != "" {
+			reg, gerr := sicoobProv.GetWebhook(ctx, tenantID, sicoobKey)
+			switch {
+			case errors.Is(gerr, shared.ErrNotFound):
+				fmt.Printf("  %-38s %s\n", "Sicoob PIX", app.RegistrationHealthAbsent)
+			case gerr != nil:
+				fmt.Printf("  %-38s erro: %v\n", "Sicoob PIX", gerr)
+			default:
+				fmt.Printf("  %-38s %s\n", "Sicoob PIX",
+					app.ClassifyBankWebhookRegistration(ctx, refStore, base, sicoobCallbackPathPrefix, tenantID, reg.WebhookURL))
+			}
+		}
 		return nil
 	}
 
@@ -151,6 +179,7 @@ func run() error {
 		register func() error
 		confirm  func() (ports.WebhookRegistration, error)
 		skip     string
+		callback string // empty = the C6 callback
 	}
 	channels := []channel{
 		{
@@ -196,6 +225,16 @@ func run() error {
 		},
 	}
 
+	if sicoobKey != "" {
+		sicoobCallback := base + sicoobCallbackPathPrefix + ref
+		channels = append(channels, channel{
+			name:     "Sicoob PIX (liquidacao)",
+			register: func() error { return sicoobProv.RegisterWebhook(ctx, tenantID, sicoobKey, sicoobCallback) },
+			confirm:  func() (ports.WebhookRegistration, error) { return sicoobProv.GetWebhook(ctx, tenantID, sicoobKey) },
+			callback: sicoobCallback,
+		})
+	}
+
 	var failures int
 	for _, ch := range channels {
 		if ch.skip != "" {
@@ -207,12 +246,16 @@ func run() error {
 			failures++
 			continue
 		}
+		want := callback
+		if ch.callback != "" {
+			want = ch.callback
+		}
 		got, err := ch.confirm()
 		switch {
 		case err != nil:
 			fmt.Printf("  [PARCIAL] %-38s registrado, confirmacao falhou: %v\n", ch.name, err)
 			failures++
-		case got.WebhookURL != callback:
+		case got.WebhookURL != want:
 			// Never print either URL: both embed the secret ref.
 			fmt.Printf("  [DIVERGE] %-38s PSP guarda URL diferente da enviada\n", ch.name)
 			failures++
@@ -227,7 +270,7 @@ func run() error {
 		// reading that nothing happened.
 		fmt.Printf("\nATENCAO: %d de %d canais falharam, e a ref anterior JA foi revogada pelo mint.\n", failures, len(channels))
 		fmt.Println("Os canais que nao confirmaram estao OBSOLETOS agora: avisos por eles levam 401.")
-		fmt.Println("Rode de novo (o comando e reexecutavel) e confira com --dry-run que os seis estao 'viva'.")
+		fmt.Println("Rode de novo (o comando e reexecutavel) e confira com --dry-run que todos estao 'viva'.")
 		return fmt.Errorf("%d de %d canais falharam", failures, len(channels))
 	}
 	fmt.Println("\ntodos os canais convergidos para a mesma ref viva")
@@ -310,4 +353,39 @@ func maskKey(k string) string {
 		return "****"
 	}
 	return k[:1] + "***" + k[len(k)-1:]
+}
+
+// sicoobChannel returns the tenant's Sicoob creditor key and a Sicoob provider when
+// the tenant receives PIX by Sicoob. ("", nil, nil) when it does not. It refuses
+// (error) when the tenant has a Sicoob key but the Sicoob is not configured: minting
+// without re-registering it would leave the Sicoob holding a revoked ref.
+func sicoobChannel(ctx context.Context, cfg config.SicoobConfig, creds ports.CredentialStore, tenantID string) (string, *sicoob.Provider, error) {
+	cred, err := creds.GetBankCredential(ctx, tenantID, ports.BankIDSicoob)
+	if errors.Is(err, shared.ErrNotFound) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve Sicoob credential from vault: %w", err)
+	}
+	key := strings.TrimSpace(cred.CreditorKey)
+	if key == "" {
+		return "", nil, nil
+	}
+	if !cfg.Enabled() {
+		return "", nil, errors.New("o tenant recebe PIX pelo Sicoob, mas PAYMENT_SICOOB_CLIENT_CERT/KEY nao estao configurados: " +
+			"o mint revogaria a ref do webhook Sicoob sem recadastra-lo. Configure o Sicoob e rode de novo")
+	}
+	httpc, err := sicoob.PlatformMTLSClient(cfg.ClientCertPath, cfg.ClientKeyPath, cfg.Timeout, nil)
+	if err != nil {
+		return "", nil, fmt.Errorf("build Sicoob mTLS client: %w", err)
+	}
+	p, err := sicoob.New(sicoob.Config{
+		BaseURL: cfg.BaseURL, TokenURL: cfg.TokenURL, PixScope: cfg.PixScope,
+		HTTPClient: httpc, Timeout: cfg.Timeout,
+		RateLimitPerSecond: cfg.RateLimitRPS, RateLimitBurst: cfg.RateLimitBurst, MaxRetries: cfg.MaxRetries,
+	}, creds)
+	if err != nil {
+		return "", nil, fmt.Errorf("build Sicoob provider: %w", err)
+	}
+	return key, p, nil
 }

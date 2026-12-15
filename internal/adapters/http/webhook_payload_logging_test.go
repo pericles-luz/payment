@@ -60,7 +60,7 @@ func TestWebhookRejectionLogsRawPayload(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("want 400, got %d", code)
 	}
-	if !strings.Contains(logs, "c6 webhook rejected") {
+	if !strings.Contains(logs, "webhook rejected") {
 		t.Fatalf("rejection was not logged at all; logs: %s", logs)
 	}
 	if !strings.Contains(logs, marker) {
@@ -68,6 +68,31 @@ func TestWebhookRejectionLogsRawPayload(t *testing.T) {
 	}
 	if !strings.Contains(logs, "unresolved_shape") {
 		t.Fatalf("rejection reason absent; logs: %s", logs)
+	}
+	if !strings.Contains(logs, "bank=c6") {
+		t.Fatalf("bank absent from the rejection log; logs: %s", logs)
+	}
+}
+
+// A Sicoob rejection is labelled as Sicoob — the same message, a different bank — and
+// still carries the raw body.
+func TestSicoobWebhookRejectionLogsBankAndPayload(t *testing.T) {
+	f := newSicoobFixture(t)
+	const marker = "formato-que-o-sicoob-inventou"
+	var code int
+	logs := captureLogs(t, func() {
+		code = postRaw(t, f.handler, "/webhooks/sicoob/"+webhookRef, []byte(`{"novidade":"`+marker+`"}`)).Code
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("want 400, got %d", code)
+	}
+	for _, want := range []string{"webhook rejected", "bank=sicoob", marker, "unresolved_shape"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("%q absent from the log: %s", want, logs)
+		}
+	}
+	if strings.Contains(logs, webhookRef) {
+		t.Fatalf("the capability ref leaked into the log: %s", logs)
 	}
 }
 

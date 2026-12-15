@@ -496,54 +496,19 @@ func resolveWebhook(note c6WebhookNotification) (kind webhookKind, id, label str
 //   - the event is deduplicated and reconciled in the app layer's unit of work
 //     (anti-replay + reconcile-before-settle), which is the financial backstop.
 func (s *Server) handleC6Webhook(w http.ResponseWriter, r *http.Request) {
-	// 1. Authenticate the channel. The opaque ref in the path IS the credential
-	//    (the C6 webhook is unsigned). Unknown and malformed refs both yield the
-	//    SAME generic 401 — no tenant-existence oracle. The ref is a capability
-	//    secret: it is never written to logs (only the resolved tenant id is).
-	//    Prefer the context-aware resolution (SIN-69559 / F1) so a ref minted after
-	//    boot is resolved from the durable store with the request context propagated;
-	//    fall back to the legacy context-free method for authenticators without a store.
-	ref := chi.URLParam(r, "tenantRef")
-	var id WebhookIdentity
-	var ok bool
-	if ca, isCtx := s.webhookAuth.(ContextualWebhookAuthenticator); isCtx {
-		id, ok = ca.AuthenticateWebhookCtx(r.Context(), ref)
-	} else {
-		id, ok = s.webhookAuth.AuthenticateWebhook(ref)
-	}
+	id, raw, ok := s.readAuthenticatedWebhook(w, r, ports.BankIDC6)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-
-	// 2. Cap and read the untrusted body into memory, THEN decode from the buffer.
-	//    Buffering (rather than streaming the decoder straight off r.Body) is what
-	//    makes the raw bytes still available after a decode failure, so a rejection
-	//    can report WHAT was rejected. The body is already capped at 64 KiB, so the
-	//    buffer is bounded by the same pre-auth DoS control. Oversize → 413 (distinct
-	//    from a malformed body's 400) so the cap stays observable.
-	r.Body = http.MaxBytesReader(w, r.Body, maxWebhookBytes)
-	raw, readErr := io.ReadAll(r.Body)
-	if readErr != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(readErr, &maxErr) {
-			s.logWebhookReject(r.Context(), id.TenantID, "oversize", raw, readErr)
-			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
-			return
-		}
-		s.logWebhookReject(r.Context(), id.TenantID, "read_failed", raw, readErr)
-		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	var note c6WebhookNotification
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(&note); err != nil {
-		s.logWebhookReject(r.Context(), id.TenantID, "decode_failed", raw, err)
+		s.logWebhookReject(r.Context(), ports.BankIDC6, id.TenantID, "decode_failed", raw, err)
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if dec.More() {
-		s.logWebhookReject(r.Context(), id.TenantID, "trailing_data", raw, nil)
+		s.logWebhookReject(r.Context(), ports.BankIDC6, id.TenantID, "trailing_data", raw, nil)
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -557,7 +522,7 @@ func (s *Server) handleC6Webhook(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("c6 webhook tenant mismatch: body client_id diverges from channel",
 			slog.String("channel_tenant", id.TenantID),
 			slog.String("claimed_client_id", note.ClientID))
-		s.logWebhookReject(r.Context(), id.TenantID, "tenant_mismatch", raw, nil)
+		s.logWebhookReject(r.Context(), ports.BankIDC6, id.TenantID, "tenant_mismatch", raw, nil)
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
@@ -591,7 +556,7 @@ func (s *Server) handleC6Webhook(w http.ResponseWriter, r *http.Request) {
 		// The body parsed as JSON but carries no shape this receiver recognises — the
 		// single most likely failure when the PSP changes or extends a contract, and
 		// the one that is invisible without the raw bytes.
-		s.logWebhookReject(r.Context(), id.TenantID, "unresolved_shape", raw, nil)
+		s.logWebhookReject(r.Context(), ports.BankIDC6, id.TenantID, "unresolved_shape", raw, nil)
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -626,13 +591,59 @@ func (s *Server) handleC6Webhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// A handler failure (the 500s observed in production) is as opaque as a
 		// rejection without the body that caused it, so it logs the same way.
-		s.logWebhookReject(r.Context(), id.TenantID, "handler_failed", raw, err)
+		s.logWebhookReject(r.Context(), ports.BankIDC6, id.TenantID, "handler_failed", raw, err)
 		writeDomainError(w, r, err)
 		return
 	}
-	s.logWebhookAccepted(r.Context(), id.TenantID, eventKey, raw)
+	s.logWebhookAccepted(r.Context(), ports.BankIDC6, id.TenantID, eventKey, raw)
 	// 202: accepted; reconciliation/settlement already attempted synchronously.
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+// readAuthenticatedWebhook authenticates a bank callback by the opaque ref in its path
+// and reads its size-capped body. On failure it has already written the response.
+// Shared by every bank's inbound webhook: the ref is per tenant, not per bank.
+func (s *Server) readAuthenticatedWebhook(w http.ResponseWriter, r *http.Request, bank string) (WebhookIdentity, []byte, bool) {
+	// 1. Authenticate the channel. The opaque ref in the path IS the credential
+	//    (the C6 webhook is unsigned). Unknown and malformed refs both yield the
+	//    SAME generic 401 — no tenant-existence oracle. The ref is a capability
+	//    secret: it is never written to logs (only the resolved tenant id is).
+	//    Prefer the context-aware resolution (SIN-69559 / F1) so a ref minted after
+	//    boot is resolved from the durable store with the request context propagated;
+	//    fall back to the legacy context-free method for authenticators without a store.
+	ref := chi.URLParam(r, "tenantRef")
+	var id WebhookIdentity
+	var ok bool
+	if ca, isCtx := s.webhookAuth.(ContextualWebhookAuthenticator); isCtx {
+		id, ok = ca.AuthenticateWebhookCtx(r.Context(), ref)
+	} else {
+		id, ok = s.webhookAuth.AuthenticateWebhook(ref)
+	}
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return WebhookIdentity{}, nil, false
+	}
+
+	// 2. Cap and read the untrusted body into memory, THEN decode from the buffer.
+	//    Buffering (rather than streaming the decoder straight off r.Body) is what
+	//    makes the raw bytes still available after a decode failure, so a rejection
+	//    can report WHAT was rejected. The body is already capped at 64 KiB, so the
+	//    buffer is bounded by the same pre-auth DoS control. Oversize → 413 (distinct
+	//    from a malformed body's 400) so the cap stays observable.
+	r.Body = http.MaxBytesReader(w, r.Body, maxWebhookBytes)
+	raw, readErr := io.ReadAll(r.Body)
+	if readErr != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(readErr, &maxErr) {
+			s.logWebhookReject(r.Context(), bank, id.TenantID, "oversize", raw, readErr)
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return WebhookIdentity{}, nil, false
+		}
+		s.logWebhookReject(r.Context(), bank, id.TenantID, "read_failed", raw, readErr)
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return WebhookIdentity{}, nil, false
+	}
+	return id, raw, true
 }
 
 // logWebhookReject records a rejected or failed inbound webhook together with the RAW
@@ -653,8 +664,9 @@ func (s *Server) handleC6Webhook(w http.ResponseWriter, r *http.Request) {
 // rather than all traffic. Logs carrying it inherit the retention and access controls of
 // the journal. The capability ref is NOT included — it lives in the URL, never the body,
 // so the channel secret does not leak into logs.
-func (s *Server) logWebhookReject(ctx context.Context, tenantID, reason string, raw []byte, cause error) {
+func (s *Server) logWebhookReject(ctx context.Context, bank, tenantID, reason string, raw []byte, cause error) {
 	attrs := []any{
+		slog.String("bank", bank),
 		slog.String("tenant", tenantID),
 		slog.String("reason", reason),
 		slog.Int("body_bytes", len(raw)),
@@ -663,7 +675,7 @@ func (s *Server) logWebhookReject(ctx context.Context, tenantID, reason string, 
 	if cause != nil {
 		attrs = append(attrs, slog.String("error", cause.Error()))
 	}
-	slog.WarnContext(ctx, "c6 webhook rejected", attrs...)
+	slog.WarnContext(ctx, "webhook rejected", attrs...)
 }
 
 // logWebhookAccepted records a SUCCESSFULLY processed webhook with its raw body, at INFO.
@@ -674,11 +686,12 @@ func (s *Server) logWebhookReject(ctx context.Context, tenantID, reason string, 
 // anything. It exists for the deliberate, time-boxed case of confirming what a healthy
 // notification actually looks like on the wire. Same unredacted-payload caveat as
 // logWebhookReject.
-func (s *Server) logWebhookAccepted(ctx context.Context, tenantID, eventKey string, raw []byte) {
+func (s *Server) logWebhookAccepted(ctx context.Context, bank, tenantID, eventKey string, raw []byte) {
 	if !s.webhookLogPayload {
 		return
 	}
-	slog.InfoContext(ctx, "c6 webhook accepted",
+	slog.InfoContext(ctx, "webhook accepted",
+		slog.String("bank", bank),
 		slog.String("tenant", tenantID),
 		slog.String("event_key", eventKey),
 		slog.Int("body_bytes", len(raw)),
