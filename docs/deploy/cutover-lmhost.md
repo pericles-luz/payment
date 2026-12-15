@@ -25,6 +25,11 @@ encaminhada. Medido: do HAProxy antigo, `201.23.79.48:22` conecta e
 `201.23.79.48:8081` dá timeout mesmo com o ufw do `pre-prod` liberado. Não existe
 caminho do balanceador antigo até a aplicação nova.
 
+> **Atualização (dez/2026):** a porta 22 pública do `pre-prod` foi fechada. O SSH
+> (inclusive o do CD) agora entra só pelo balanceador `lmhost.com.br`, como
+> `jump-payment`, que só encaminha para `172.18.1.82:22` — ver `cd-stg.yml` e
+> [`staging.md`](staging.md).
+
 A troca inverte a ordem e fica melhor que o plano original:
 
 1. **Ingress primeiro, com o app antigo ainda servindo.** O Caddy passa a fazer

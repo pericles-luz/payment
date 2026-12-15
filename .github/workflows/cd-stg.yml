@@ -20,15 +20,22 @@ name: CD staging
 #                            home (`getent passwd payment`), which is /opt/payment on
 #                            pre-prod — not /home/payment. Installing it elsewhere
 #                            fails closed and silently; see docs/deploy/staging.md §11.
-#   PAYMENT_STG_HOST       — SSH address of the deploy target: 201.23.79.48 (`pre-prod`)
-#                            since the lmhost cutover of 21/08/2026 (was 143.198.66.140).
-#                            This is the SSH address, NOT the address serving the site —
-#                            pre-prod is per-port NAT with only 22 forwarded and HTTPS
-#                            arrives via the Caddy balancer, so this and
-#                            PAYMENT_STG_SMOKE_URL legitimately differ.
+#   PAYMENT_STG_HOST       — NO LONGER USED for SSH (kept on the repo, unused). It held
+#                            the public NAT address of `pre-prod` (201.23.79.48), whose
+#                            public port 22 is being closed. SSH now goes through the
+#                            lmhost balancer as a jump host — see "Acesso SSH" below.
 #   PAYMENT_STG_USER       — non-root deploy user (`payment`).
-#   PAYMENT_STG_HOST_KEY   — pinned known_hosts line (NO TOFU; ssh-keyscan output).
+#   PAYMENT_STG_HOST_KEY   — legacy pinned known_hosts line for 201.23.79.48; still
+#                            installed (harmless) but no longer what is checked. The pins
+#                            that matter are hardcoded in the "Configure SSH jump" step.
 #   PAYMENT_STG_SMOKE_URL  — base URL the smoke probe hits (…/healthz appended).
+#
+# Acesso SSH (dez/2026): a porta 22 pública das máquinas da lmhost está sendo fechada;
+# o único ponto de entrada SSH é o balanceador lmhost.com.br (201.23.82.60). O CD entra
+# como `jump-payment` (mesma chave de CI, sem shell, só pode encaminhar para
+# 172.18.1.82:22) e de lá chega ao `pre-prod` (IP privado 172.18.1.82) como `payment`,
+# onde o authorized_keys command= continua prendendo a chave ao payment-deploy.sh.
+# O host de SSH é o alias `payment-prod` do ~/.ssh/config, não mais um secret.
 #
 # Reversibility: on smoke failure the job goes red and the PREVIOUS binary keeps
 # running (systemd restarts the freshly-installed one; if it is unhealthy the
@@ -147,6 +154,37 @@ jobs:
           known_hosts: ${{ secrets.PAYMENT_STG_HOST_KEY }}
           if_key_exists: fail
 
+      - name: Configure SSH jump through the lmhost balancer (pinned host keys)
+        # Porta 22 pública fechada: o acesso SSH é só pelo balanceador lmhost.com.br.
+        # O usuário de salto `jump-payment` não tem shell e só encaminha para
+        # 172.18.1.82:22 (pre-prod). Chaves de host fixadas aqui (sem TOFU), para o
+        # balanceador e para o destino. ProxyJump não herda -i nem as opções -o da linha
+        # de comando, então identidade e checagem estrita vão no config, nos dois blocos.
+        # A identidade é o arquivo padrão que o ssh-key-action grava (sem `name:`).
+        run: |
+          set -euo pipefail
+          cat >> ~/.ssh/known_hosts <<'KNOWN_HOSTS'
+          lmhost.com.br,201.23.82.60 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDK1mM/UQahfvxAVlCZitFDFi6ZeouEwzSWz0x5+QpUb
+          172.18.1.82 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOn2gZggpHylHqo/vYACJ04os3t1mCIGFsfSYsxrlYwk
+          KNOWN_HOSTS
+          cat >> ~/.ssh/config <<'SSH_CONFIG'
+          Host lmhost.com.br
+            User jump-payment
+            IdentityFile ~/.ssh/id_rsa
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+            ConnectTimeout 15
+          Host payment-prod
+            HostName 172.18.1.82
+            ProxyJump lmhost.com.br
+            IdentityFile ~/.ssh/id_rsa
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            BatchMode yes
+          SSH_CONFIG
+          chmod 600 ~/.ssh/config ~/.ssh/known_hosts
+
       - name: Preflight (prove the deploy path BEFORE shipping a binary)
         # The read-only `preflight` verb of the wrapper. It installs nothing and
         # restarts nothing — it only asserts that the whole deploy path is intact:
@@ -164,14 +202,14 @@ jobs:
         # It runs before the ship step and after the key install, so a broken deploy path
         # never gets as far as streaming a binary at the host.
         env:
-          STG_HOST: ${{ secrets.PAYMENT_STG_HOST }}
+          STG_HOST: payment-prod   # alias do ~/.ssh/config: 172.18.1.82 via salto lmhost.com.br
           STG_USER: ${{ secrets.PAYMENT_STG_USER }}
         run: |
           set -euo pipefail
           { set +x; } 2>/dev/null
           if ! ssh -o StrictHostKeyChecking=yes -o BatchMode=yes \
                  -o ConnectTimeout=15 "${STG_USER}@${STG_HOST}" preflight; then
-            echo "::error::preflight failed — the CD cannot reach or authenticate to the deploy target, so nothing was shipped. Diagnose in the order given by docs/deploy/staging.md section 11: (1) does sshd on the target log the runner's attempt for the deploy user; (2) is authorized_keys under that account's REAL home (getent passwd), not an assumed /home; (3) only then suspect the key material. Do NOT start by rotating the key."
+            echo "::error::preflight failed — the CD cannot reach or authenticate to the deploy target, so nothing was shipped. Diagnose in the order given by docs/deploy/staging.md section 11: (0) does the jump through lmhost.com.br (user jump-payment, permitopen 172.18.1.82:22) still accept the CI key; (1) does sshd on the target log the runner's attempt for the deploy user; (2) is authorized_keys under that account's REAL home (getent passwd), not an assumed /home; (3) only then suspect the key material. Do NOT start by rotating the key."
             exit 1
           fi
 
@@ -186,7 +224,7 @@ jobs:
         # path from its own constants, so no tool name is ever caller input. Adding a tool
         # is a case branch there plus a line here.
         env:
-          STG_HOST: ${{ secrets.PAYMENT_STG_HOST }}
+          STG_HOST: payment-prod   # alias do ~/.ssh/config: 172.18.1.82 via salto lmhost.com.br
           STG_USER: ${{ secrets.PAYMENT_STG_USER }}
         run: |
           set -euo pipefail
@@ -209,7 +247,7 @@ jobs:
         # ONLY the wrapper — no scp/SFTP surface. StrictHostKeyChecking=yes
         # enforces the host-key pin.
         env:
-          STG_HOST: ${{ secrets.PAYMENT_STG_HOST }}
+          STG_HOST: payment-prod   # alias do ~/.ssh/config: 172.18.1.82 via salto lmhost.com.br
           STG_USER: ${{ secrets.PAYMENT_STG_USER }}
         run: |
           set -euo pipefail
