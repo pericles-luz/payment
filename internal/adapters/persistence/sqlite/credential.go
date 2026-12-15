@@ -142,10 +142,10 @@ func (v *CredentialVault) SetBankCredential(ctx context.Context, tenantID, bankI
 	if clientID == "" {
 		return shared.NewValidationError("client_id", "is required")
 	}
-	if secretVal == "" {
+	bankID = secret.DefaultBankID(bankID)
+	if secretVal == "" && ports.BankRequiresSecret(bankID) {
 		return shared.NewValidationError("secret", "is required")
 	}
-	bankID = secret.DefaultBankID(bankID)
 	sealed, err := v.cipher.SealWithAAD([]byte(secretVal), secret.RowAAD(tenantID, bankID))
 	if err != nil {
 		return fmt.Errorf("seal bank secret: %w", err)
@@ -182,12 +182,12 @@ func (v *CredentialVault) DeleteBankCredential(ctx context.Context, tenantID, ba
 }
 
 // SetCreditorKey records a tenant's PIX creditor key on the tenant's EXISTING
-// default-bank (BankIDC6) credential, read-modify-write so the secret is preserved. A
+// credential for bankID (empty → default BankIDC6), read-modify-write so the secret is preserved. A
 // tenant with no existing credential is rejected with shared.ErrNotFound (a creditor
 // key without a bank identity is meaningless — same guard as the in-memory adapter).
 // Empty inputs and a malformed PIX key are rejected as validation errors WITHOUT
 // echoing the value. The key is sealed before it reaches the column.
-func (v *CredentialVault) SetCreditorKey(ctx context.Context, tenantID, creditorKey string) error {
+func (v *CredentialVault) SetCreditorKey(ctx context.Context, tenantID, bankID, creditorKey string) error {
 	if tenantID == "" {
 		return shared.NewValidationError("tenant_id", "is required")
 	}
@@ -197,7 +197,7 @@ func (v *CredentialVault) SetCreditorKey(ctx context.Context, tenantID, creditor
 	if err := secret.ValidateCreditorKey(creditorKey); err != nil {
 		return err
 	}
-	bankID := secret.DefaultBankID("")
+	bankID = secret.DefaultBankID(bankID)
 	sealed, err := v.cipher.SealWithAAD([]byte(creditorKey), secret.RowAAD(tenantID, bankID))
 	if err != nil {
 		return fmt.Errorf("seal creditor key: %w", err)

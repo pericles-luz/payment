@@ -13,8 +13,14 @@ import (
 // for it (least-privilege / defense-in-depth — self-serve is a narrower, tenant-
 // driven surface than the admin plane). Today it is exactly {c6}; widening it is a
 // deliberate, reviewable change here, not a side effect elsewhere.
+//
+// Sicoob was added deliberately: its credential is a bare client_id (no secret —
+// the platform certificate authenticates the OAuth2 client), so the cooperado's own
+// onboarding is exactly this intake. A Sicoob certificate upload through the same
+// list is still refused by the use-case (the bank uses the platform certificate).
 var selfServeBankAllowlist = map[string]struct{}{
-	ports.BankIDC6: {},
+	ports.BankIDC6:     {},
+	ports.BankIDSicoob: {},
 }
 
 // isSelfServeBank reports whether bankID (already NormalizeBankID-resolved, so ""

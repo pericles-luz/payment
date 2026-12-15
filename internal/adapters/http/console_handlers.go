@@ -367,7 +367,7 @@ func (s *Server) consoleAddBank(w http.ResponseWriter, r *http.Request) {
 			Bank:             adminweb.ToBankRows(tv.ID, []app.BankInfo{info}, tv.Active)[0],
 			Form:             map[string]string{},
 			Errors:           map[string]string{},
-			CreditorEditable: info.Slug == ports.BankIDC6,
+			CreditorEditable: true,
 		},
 		adminweb.OOBPart{Name: "toast_oob", Data: adminweb.ToastData{Kind: "success", Message: "Banco adicionado. Configure a credencial para ativá-lo."}})
 }
@@ -394,7 +394,7 @@ func (s *Server) consoleBankDetail(w http.ResponseWriter, r *http.Request) {
 		Bank:             adminweb.ToBankRows(tv.ID, []app.BankInfo{info}, tv.Active)[0],
 		Form:             map[string]string{},
 		Errors:           map[string]string{},
-		CreditorEditable: info.Slug == ports.BankIDC6,
+		CreditorEditable: true,
 	})
 }
 
@@ -425,9 +425,12 @@ func (s *Server) consoleSetCreditorKey(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	key := strings.TrimSpace(r.PostFormValue("creditor_key"))
-	if err := s.console.SetCreditorKey(r.Context(), tv.ID, key); err != nil {
+	// The card posts the bank it belongs to; an absent field is the C6 default
+	// (retro-compat with cards rendered before the field existed).
+	bankID := ports.NormalizeBankID(r.PostFormValue("bank"))
+	if err := s.console.SetCreditorKeyFor(r.Context(), tv.ID, bankID, key); err != nil {
 		// Re-read so the card reflects current state; never echo the key value.
-		info, gerr := s.console.GetBank(r.Context(), tv.ID, ports.BankIDC6)
+		info, gerr := s.console.GetBank(r.Context(), tv.ID, bankID)
 		if gerr != nil {
 			s.consoleError(w, gerr)
 			return
@@ -443,7 +446,7 @@ func (s *Server) consoleSetCreditorKey(w http.ResponseWriter, r *http.Request) {
 	if s.webhookReg != nil {
 		s.webhookReg.TryRegister(r.Context(), tv.ID)
 	}
-	info, err := s.console.GetBank(r.Context(), tv.ID, ports.BankIDC6)
+	info, err := s.console.GetBank(r.Context(), tv.ID, bankID)
 	if err != nil {
 		s.consoleError(w, err)
 		return

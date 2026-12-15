@@ -638,6 +638,9 @@ func (s *ConsoleService) SetBankCredentialFor(ctx context.Context, tenantID, ban
 	if !ports.IsKnownBankID(slug) {
 		return shared.NewValidationError("bank", "banco não suportado")
 	}
+	if err := validateSecretForBank(slug, secret); err != nil {
+		return err
+	}
 	if err := s.assertClientIDFree(ctx, tenantID, slug, clientID); err != nil {
 		return err
 	}
@@ -671,8 +674,12 @@ func (s *ConsoleService) SetBankCredentialFor(ctx context.Context, tenantID, ban
 // Existe porque a chave PIX faz par com a credencial: sem ela o adaptador não sabe
 // para qual conta rotear os fundos, e a empresa-cliente que provisiona a própria
 // credencial não tinha como completar o par sem passar por um operador.
-func (s *ConsoleService) SetCreditorKeySelfServe(ctx context.Context, tenantID, creditorKey string) error {
-	return s.SetCreditorKey(WithOperatorID(ctx, selfServeOperatorID), tenantID, creditorKey)
+//
+// bankID escolhe a credencial que recebe a chave; vazio é o C6 (retrocompatível).
+// O banco precisa ser conhecido — a credencial dele é conferida no adaptador, que
+// recusa com não-encontrado quando ela não existe.
+func (s *ConsoleService) SetCreditorKeySelfServe(ctx context.Context, tenantID, bankID, creditorKey string) error {
+	return s.setCreditorKey(WithOperatorID(ctx, selfServeOperatorID), tenantID, bankID, creditorKey)
 }
 
 // selfServeOperatorID é o ator sintético gravado na auditoria quando a própria
@@ -681,22 +688,36 @@ func (s *ConsoleService) SetCreditorKeySelfServe(ctx context.Context, tenantID, 
 const selfServeOperatorID = "system:self-serve"
 
 func (s *ConsoleService) SetCreditorKey(ctx context.Context, tenantID, creditorKey string) error {
+	return s.setCreditorKey(ctx, tenantID, ports.BankIDC6, creditorKey)
+}
+
+// SetCreditorKeyFor is SetCreditorKey for an explicit bank (the per-bank console
+// card). An empty bankID is the C6 default; an unknown bank is a validation error.
+func (s *ConsoleService) SetCreditorKeyFor(ctx context.Context, tenantID, bankID, creditorKey string) error {
+	return s.setCreditorKey(ctx, tenantID, bankID, creditorKey)
+}
+
+func (s *ConsoleService) setCreditorKey(ctx context.Context, tenantID, bankID, creditorKey string) error {
 	tenantID = strings.TrimSpace(tenantID)
+	bankID = ports.NormalizeBankID(bankID)
+	if !ports.IsKnownBankID(bankID) {
+		return shared.NewValidationError("bank", "unknown bank")
+	}
 	if _, err := s.tenants.FindTenantByID(ctx, tenantID); err != nil {
 		return fmt.Errorf("resolve tenant: %w", err)
 	}
 	key := strings.TrimSpace(creditorKey)
-	if err := s.assertCreditorKeyFree(ctx, tenantID, key); err != nil {
+	if err := s.assertCreditorKeyFree(ctx, tenantID, bankID, key); err != nil {
 		return err
 	}
-	if err := s.creditorWrite.SetCreditorKey(ctx, tenantID, key); err != nil {
+	if err := s.creditorWrite.SetCreditorKey(ctx, tenantID, bankID, key); err != nil {
 		// Wrap with non-sensitive context only; never include the key value.
 		return fmt.Errorf("set creditor key: %w", err)
 	}
 	// Audit the fund-routing change with who/which-tenant/which-bank (the default
 	// bank the creditor key is registered under) — never the key value. Fail-closed:
 	// a forensic-record error surfaces rather than silently dropping the trail.
-	e, err := audit.NewCreditorKeySetEntry(s.ids.NewID(), OperatorIDFromContext(ctx), tenantID, ports.BankIDC6, s.clock.Now())
+	e, err := audit.NewCreditorKeySetEntry(s.ids.NewID(), OperatorIDFromContext(ctx), tenantID, bankID, s.clock.Now())
 	if err != nil {
 		return fmt.Errorf("build audit entry: %w", err)
 	}
@@ -727,6 +748,9 @@ func (s *ConsoleService) SetBankCertificate(ctx context.Context, tenantID, bankI
 	slug := ports.NormalizeBankID(bankID)
 	if !ports.IsKnownBankID(slug) {
 		return ports.BankCertificateMeta{}, shared.NewValidationError("bank", "banco não suportado")
+	}
+	if !ports.BankUsesTenantCertificate(slug) {
+		return ports.BankCertificateMeta{}, errPlatformCertificate
 	}
 	// Parse + key-pair match BEFORE the vault: bad material never reaches storage
 	// and the caller gets a precise validation error, not a 500 (plan §7.1 c/d).
@@ -1129,8 +1153,8 @@ func (s *ConsoleService) AccountConsumptionInRange(ctx context.Context, accountI
 // embeds the secret ref).
 // assertCreditorKeyFree delegates to the package guard; see bank_identity.go for why
 // the invariant exists and why a suspended holder does not block.
-func (s *ConsoleService) assertCreditorKeyFree(ctx context.Context, tenantID, creditorKey string) error {
-	return assertCreditorKeyUnclaimed(ctx, s.sharing, s.tenants, tenantID, ports.BankIDC6, creditorKey)
+func (s *ConsoleService) assertCreditorKeyFree(ctx context.Context, tenantID, bankID, creditorKey string) error {
+	return assertCreditorKeyUnclaimed(ctx, s.sharing, s.tenants, tenantID, bankID, creditorKey)
 }
 
 // assertClientIDFree rejects a PSP account (client_id) already used by another ACTIVE

@@ -176,6 +176,9 @@ func (s *AdminService) setBankCredential(ctx context.Context, tenantID, bank, cl
 		// Reject an unknown bank without echoing any input back (deny-by-default).
 		return shared.NewValidationError("bank", "unknown bank")
 	}
+	if err := validateSecretForBank(bank, secret); err != nil {
+		return err
+	}
 	if _, err := s.tenants.FindTenantByID(ctx, tenantID); err != nil {
 		return fmt.Errorf("resolve tenant: %w", err)
 	}
@@ -270,6 +273,9 @@ func (s *AdminService) setBankCertificate(ctx context.Context, tenantID, bank, c
 	if !ports.IsKnownBankID(bank) {
 		// Reject an unknown bank without echoing any input back (deny-by-default).
 		return ports.BankCertificateMeta{}, shared.NewValidationError("bank", "unknown bank")
+	}
+	if !ports.BankUsesTenantCertificate(bank) {
+		return ports.BankCertificateMeta{}, errPlatformCertificate
 	}
 	if _, err := s.tenants.FindTenantByID(ctx, tenantID); err != nil {
 		return ports.BankCertificateMeta{}, fmt.Errorf("resolve tenant: %w", err)
