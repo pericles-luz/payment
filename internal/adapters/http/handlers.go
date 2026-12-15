@@ -496,43 +496,8 @@ func resolveWebhook(note c6WebhookNotification) (kind webhookKind, id, label str
 //   - the event is deduplicated and reconciled in the app layer's unit of work
 //     (anti-replay + reconcile-before-settle), which is the financial backstop.
 func (s *Server) handleC6Webhook(w http.ResponseWriter, r *http.Request) {
-	// 1. Authenticate the channel. The opaque ref in the path IS the credential
-	//    (the C6 webhook is unsigned). Unknown and malformed refs both yield the
-	//    SAME generic 401 — no tenant-existence oracle. The ref is a capability
-	//    secret: it is never written to logs (only the resolved tenant id is).
-	//    Prefer the context-aware resolution (SIN-69559 / F1) so a ref minted after
-	//    boot is resolved from the durable store with the request context propagated;
-	//    fall back to the legacy context-free method for authenticators without a store.
-	ref := chi.URLParam(r, "tenantRef")
-	var id WebhookIdentity
-	var ok bool
-	if ca, isCtx := s.webhookAuth.(ContextualWebhookAuthenticator); isCtx {
-		id, ok = ca.AuthenticateWebhookCtx(r.Context(), ref)
-	} else {
-		id, ok = s.webhookAuth.AuthenticateWebhook(ref)
-	}
+	id, raw, ok := s.readAuthenticatedWebhook(w, r)
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-
-	// 2. Cap and read the untrusted body into memory, THEN decode from the buffer.
-	//    Buffering (rather than streaming the decoder straight off r.Body) is what
-	//    makes the raw bytes still available after a decode failure, so a rejection
-	//    can report WHAT was rejected. The body is already capped at 64 KiB, so the
-	//    buffer is bounded by the same pre-auth DoS control. Oversize → 413 (distinct
-	//    from a malformed body's 400) so the cap stays observable.
-	r.Body = http.MaxBytesReader(w, r.Body, maxWebhookBytes)
-	raw, readErr := io.ReadAll(r.Body)
-	if readErr != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(readErr, &maxErr) {
-			s.logWebhookReject(r.Context(), id.TenantID, "oversize", raw, readErr)
-			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
-			return
-		}
-		s.logWebhookReject(r.Context(), id.TenantID, "read_failed", raw, readErr)
-		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	var note c6WebhookNotification
@@ -633,6 +598,52 @@ func (s *Server) handleC6Webhook(w http.ResponseWriter, r *http.Request) {
 	s.logWebhookAccepted(r.Context(), id.TenantID, eventKey, raw)
 	// 202: accepted; reconciliation/settlement already attempted synchronously.
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+// readAuthenticatedWebhook authenticates a bank callback by the opaque ref in its path
+// and reads its size-capped body. On failure it has already written the response.
+// Shared by every bank's inbound webhook: the ref is per tenant, not per bank.
+func (s *Server) readAuthenticatedWebhook(w http.ResponseWriter, r *http.Request) (WebhookIdentity, []byte, bool) {
+	// 1. Authenticate the channel. The opaque ref in the path IS the credential
+	//    (the C6 webhook is unsigned). Unknown and malformed refs both yield the
+	//    SAME generic 401 — no tenant-existence oracle. The ref is a capability
+	//    secret: it is never written to logs (only the resolved tenant id is).
+	//    Prefer the context-aware resolution (SIN-69559 / F1) so a ref minted after
+	//    boot is resolved from the durable store with the request context propagated;
+	//    fall back to the legacy context-free method for authenticators without a store.
+	ref := chi.URLParam(r, "tenantRef")
+	var id WebhookIdentity
+	var ok bool
+	if ca, isCtx := s.webhookAuth.(ContextualWebhookAuthenticator); isCtx {
+		id, ok = ca.AuthenticateWebhookCtx(r.Context(), ref)
+	} else {
+		id, ok = s.webhookAuth.AuthenticateWebhook(ref)
+	}
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "unauthorized")
+		return WebhookIdentity{}, nil, false
+	}
+
+	// 2. Cap and read the untrusted body into memory, THEN decode from the buffer.
+	//    Buffering (rather than streaming the decoder straight off r.Body) is what
+	//    makes the raw bytes still available after a decode failure, so a rejection
+	//    can report WHAT was rejected. The body is already capped at 64 KiB, so the
+	//    buffer is bounded by the same pre-auth DoS control. Oversize → 413 (distinct
+	//    from a malformed body's 400) so the cap stays observable.
+	r.Body = http.MaxBytesReader(w, r.Body, maxWebhookBytes)
+	raw, readErr := io.ReadAll(r.Body)
+	if readErr != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(readErr, &maxErr) {
+			s.logWebhookReject(r.Context(), id.TenantID, "oversize", raw, readErr)
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return WebhookIdentity{}, nil, false
+		}
+		s.logWebhookReject(r.Context(), id.TenantID, "read_failed", raw, readErr)
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return WebhookIdentity{}, nil, false
+	}
+	return id, raw, true
 }
 
 // logWebhookReject records a rejected or failed inbound webhook together with the RAW

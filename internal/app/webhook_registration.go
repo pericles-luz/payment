@@ -59,6 +59,20 @@ type WebhookRegistrationService struct {
 	baseURL      string
 	logger       *slog.Logger
 	tenants      tenantActiveLookup
+	// banks are the OTHER banks' PIX callbacks (BACEN webhook-by-key), registered
+	// under the SAME ref as the C6 channels. One ref per tenant is a property of the
+	// ref store — minting revokes the tenant's other refs — so every bank of a tenant
+	// must be (re)registered together, never by an independent service.
+	banks []bankPixChannel
+}
+
+// bankPixChannel is a non-C6 bank whose PIX settlement webhook this service keeps
+// registered: the bank id (whose credential holds the creditor key), the inbound
+// callback prefix, and the bank's registrar.
+type bankPixChannel struct {
+	bankID     string
+	pathPrefix string
+	registrar  ports.PixWebhookRegistrar
 }
 
 // tenantActiveLookup is the narrow slice of ports.TenantRepository this service needs:
@@ -110,7 +124,12 @@ const (
 // refs may be nil, which degrades to the historical origin-prefix check so a deployment
 // without the durable ref store behaves exactly as it did before that store existed.
 func ClassifyWebhookRegistration(ctx context.Context, refs WebhookRefLookup, baseURL, tenantID, registeredURL string) RegistrationHealth {
-	prefix := baseURL + webhookCallbackPathPrefix
+	return classifyWebhookRegistration(ctx, refs, baseURL+webhookCallbackPathPrefix, tenantID, registeredURL)
+}
+
+// classifyWebhookRegistration is ClassifyWebhookRegistration for any bank's callback
+// prefix (baseURL + "/webhooks/<bank>/").
+func classifyWebhookRegistration(ctx context.Context, refs WebhookRefLookup, prefix, tenantID, registeredURL string) RegistrationHealth {
 	if !strings.HasPrefix(registeredURL, prefix) {
 		return RegistrationHealthStale
 	}
@@ -151,8 +170,8 @@ const (
 // a deployment without the durable store behaves exactly as before.
 // It delegates to ClassifyWebhookRegistration so the gate and the operator tooling can
 // never disagree about what "reachable" means.
-func (s *WebhookRegistrationService) registrationState(ctx context.Context, tenantID, registeredURL string) registrationState {
-	switch ClassifyWebhookRegistration(ctx, s.refs, s.baseURL, tenantID, registeredURL) {
+func (s *WebhookRegistrationService) registrationState(ctx context.Context, tenantID, prefix, registeredURL string) registrationState {
+	switch classifyWebhookRegistration(ctx, s.refs, s.baseURL+prefix, tenantID, registeredURL) {
 	case RegistrationHealthLive:
 		return registrationLive
 	case RegistrationHealthUnknown:
@@ -229,6 +248,16 @@ func (s *WebhookRegistrationService) WithServiceRegistrar(r ports.ServiceWebhook
 // ready reports whether every dependency needed to attempt a registration is wired.
 // When false TryRegister returns immediately (no-op), so callers can invoke it
 // unconditionally without a nil check.
+// WithBankPixRegistrar adds another bank's PIX callback, registered at
+// baseURL+pathPrefix+ref under the tenant's credential for bankID. A nil registrar is
+// ignored, so an unwired bank leaves the service exactly as it was.
+func (s *WebhookRegistrationService) WithBankPixRegistrar(bankID, pathPrefix string, r ports.PixWebhookRegistrar) *WebhookRegistrationService {
+	if s != nil && r != nil && bankID != "" && pathPrefix != "" {
+		s.banks = append(s.banks, bankPixChannel{bankID: bankID, pathPrefix: pathPrefix, registrar: r})
+	}
+	return s
+}
+
 func (s *WebhookRegistrationService) ready() bool {
 	return s != nil && s.creds != nil && s.registrar != nil && s.minter != nil && s.baseURL != ""
 }
@@ -264,24 +293,32 @@ func (s *WebhookRegistrationService) TryRegister(ctx context.Context, tenantID s
 		return
 	}
 
-	cred, err := s.creds.GetBankCredential(ctx, tenantID, ports.BankIDC6)
-	if err != nil {
-		if !errors.Is(err, shared.ErrNotFound) {
-			// A real infrastructure error reading the vault — surface it (masked) but do
-			// not fail the caller. A missing credential (ErrNotFound) is the normal
-			// "not complete yet" case and is silent.
-			s.logger.WarnContext(ctx, "webhook in-flow registration: credential lookup failed",
-				slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
+	// Every bank is read BEFORE anything is minted. A vault error on any of them
+	// aborts the whole attempt: minting would revoke the ref that bank's live
+	// registration carries, and that bank would not be re-registered here.
+	var channels []webhookChannel
+	chave, ok := s.creditorKey(ctx, tenantID, ports.BankIDC6)
+	if !ok {
+		return
+	}
+	if chave != "" {
+		channels = s.channelsFor(tenantID, chave)
+	}
+	for _, b := range s.banks {
+		key, ok := s.creditorKey(ctx, tenantID, b.bankID)
+		if !ok {
+			return
 		}
+		if key != "" {
+			channels = append(channels, b.channel(tenantID, key))
+			if chave == "" {
+				chave = key
+			}
+		}
+	}
+	if len(channels) == 0 {
 		return
 	}
-	chave := strings.TrimSpace(cred.CreditorKey)
-	if chave == "" {
-		// Credential present but no PIX key yet — the pair is not complete. Skip.
-		return
-	}
-
-	channels := s.channelsFor(tenantID, chave)
 
 	// Idempotency gate, evaluated across EVERY channel. Skipping requires all of them to
 	// be reachable — one ref serves them all, so a mint replaces the ref for all of them
@@ -311,11 +348,10 @@ func (s *WebhookRegistrationService) TryRegister(ctx context.Context, tenantID s
 			slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
 		return
 	}
-	callbackURL := s.baseURL + webhookCallbackPathPrefix + ref
-
 	var registered, failed int
 	for _, ch := range channels {
-		if s.registerChannel(ctx, tenantID, chave, ch, callbackURL) {
+		callbackURL := s.baseURL + ch.prefix() + ref
+		if s.registerChannel(ctx, tenantID, ch.key(chave), ch, callbackURL) {
 			registered++
 			continue
 		}
@@ -384,7 +420,12 @@ func (s *WebhookRegistrationService) tenantMayRegister(ctx context.Context, tena
 // SAME callback URL — the PSP routes by the service discriminator it echoes in the
 // notification body, which the inbound receiver switches on.
 type webhookChannel struct {
-	name     string
+	name string
+	// pathPrefix is the inbound callback prefix; empty means the C6 one.
+	pathPrefix string
+	// pixKey is the key this channel is registered under, when it is not the
+	// tenant's C6 key (used only, masked, in logs).
+	pixKey   string
 	get      func(context.Context) (ports.WebhookRegistration, error)
 	register func(context.Context, string) error
 }
@@ -441,6 +482,51 @@ func (s *WebhookRegistrationService) channelsFor(tenantID, chave string) []webho
 }
 
 // gateDecision is the aggregate verdict over every channel.
+func (ch webhookChannel) prefix() string {
+	if ch.pathPrefix != "" {
+		return ch.pathPrefix
+	}
+	return webhookCallbackPathPrefix
+}
+
+func (ch webhookChannel) key(fallback string) string {
+	if ch.pixKey != "" {
+		return ch.pixKey
+	}
+	return fallback
+}
+
+// channel is the PIX callback of a non-C6 bank for one tenant.
+func (b bankPixChannel) channel(tenantID, pixKey string) webhookChannel {
+	return webhookChannel{
+		name:       b.bankID + "-pix",
+		pathPrefix: b.pathPrefix,
+		pixKey:     pixKey,
+		get: func(ctx context.Context) (ports.WebhookRegistration, error) {
+			return b.registrar.GetWebhook(ctx, tenantID, pixKey)
+		},
+		register: func(ctx context.Context, url string) error {
+			return b.registrar.RegisterWebhook(ctx, tenantID, pixKey, url)
+		},
+	}
+}
+
+// creditorKey returns the tenant's PIX creditor key for bankID. ok=false only on a
+// real vault error (logged); a missing credential or key is ("", true) — the normal
+// "not complete yet" case, which is silent.
+func (s *WebhookRegistrationService) creditorKey(ctx context.Context, tenantID, bankID string) (string, bool) {
+	cred, err := s.creds.GetBankCredential(ctx, tenantID, bankID)
+	if err != nil {
+		if errors.Is(err, shared.ErrNotFound) {
+			return "", true
+		}
+		s.logger.WarnContext(ctx, "webhook in-flow registration: credential lookup failed",
+			slog.String("tenant_id", tenantID), slog.String("bank", bankID), slog.String("error", err.Error()))
+		return "", false
+	}
+	return strings.TrimSpace(cred.CreditorKey), true
+}
+
 type gateDecision int
 
 const (
@@ -463,17 +549,17 @@ func (s *WebhookRegistrationService) gate(ctx context.Context, tenantID, chave s
 		case err != nil:
 			s.logger.WarnContext(ctx, "webhook in-flow registration: readback failed, skipping",
 				slog.String("tenant_id", tenantID), slog.String("channel", ch.name),
-				slog.String("pix_key", maskPixKey(chave)), slog.String("error", err.Error()))
+				slog.String("pix_key", maskPixKey(ch.key(chave))), slog.String("error", err.Error()))
 			return gateAmbiguous
 		}
-		switch s.registrationState(ctx, tenantID, existing.WebhookURL) {
+		switch s.registrationState(ctx, tenantID, ch.prefix(), existing.WebhookURL) {
 		case registrationLive:
 		case registrationStale:
 			needs = true
 		case registrationUnknown:
 			s.logger.WarnContext(ctx, "webhook in-flow registration: ref lookup failed, skipping",
 				slog.String("tenant_id", tenantID), slog.String("channel", ch.name),
-				slog.String("pix_key", maskPixKey(chave)))
+				slog.String("pix_key", maskPixKey(ch.key(chave))))
 			return gateAmbiguous
 		}
 	}
