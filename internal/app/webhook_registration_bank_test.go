@@ -184,3 +184,93 @@ func TestWithBankPixRegistrar_NilIgnorado(t *testing.T) {
 		t.Fatal("nil receiver must stay nil")
 	}
 }
+
+// failingGetRegistrar answers every GetWebhook with an error (bank down, token
+// without webhook.read) but still accepts registrations.
+type failingGetRegistrar struct{ statefulRegistrar }
+
+func (f *failingGetRegistrar) GetWebhook(context.Context, string, string) (ports.WebhookRegistration, error) {
+	return ports.WebhookRegistration{}, errors.New("sicoob 503")
+}
+
+// O Sicoob sem responder não segura o C6: o C6 obsoleto é recadastrado mesmo assim, e
+// o Sicoob vai junto (best-effort) com o ref novo.
+func TestTryRegister_FalhaDeLeituraNoSicoobNaoTravaOC6(t *testing.T) {
+	t.Parallel()
+	creds := bankCreds{
+		ports.BankIDC6:     {cred: completeCred()},
+		ports.BankIDSicoob: sicoobCred("chave-sicoob"),
+	}
+	c6 := &statefulRegistrar{}
+	sc := &failingGetRegistrar{}
+	minter := &fakeMinter{ref: strings.Repeat("F", 43)}
+	logger, buf := newBufLogger()
+	s := NewWebhookRegistrationService(creds, c6, minter, testBaseURL, logger).
+		WithBankPixRegistrar(ports.BankIDSicoob, sicoobPrefix, sc)
+
+	s.TryRegister(context.Background(), "t1")
+
+	if minter.mints != 1 || len(c6.puts) != 1 {
+		t.Fatalf("o C6 devia ser cadastrado: mints=%d c6=%v", minter.mints, c6.puts)
+	}
+	if len(sc.puts) != 1 || sc.puts[0] != testBaseURL+sicoobPrefix+minter.ref {
+		t.Fatalf("sicoob puts = %v", sc.puts)
+	}
+	if !strings.Contains(buf.String(), "not blocking the others") {
+		t.Fatalf("log = %s", buf.String())
+	}
+}
+
+// Só o Sicoob sem responder, C6 vivo: nada a fazer (não cunha às cegas).
+func TestTryRegister_FalhaDeLeituraNoSicoobComC6Vivo(t *testing.T) {
+	t.Parallel()
+	creds := bankCreds{
+		ports.BankIDC6:     {cred: completeCred()},
+		ports.BankIDSicoob: sicoobCred("chave-sicoob"),
+	}
+	c6 := &statefulRegistrar{urls: map[string]string{
+		completeCred().CreditorKey: testBaseURL + webhookCallbackPathPrefix + strings.Repeat("V", 43),
+	}}
+	sc := &failingGetRegistrar{}
+	minter := &fakeMinter{ref: strings.Repeat("G", 43)}
+	logger, _ := newBufLogger()
+	s := NewWebhookRegistrationService(creds, c6, minter, testBaseURL, logger).
+		WithBankPixRegistrar(ports.BankIDSicoob, sicoobPrefix, sc)
+
+	s.TryRegister(context.Background(), "t1")
+
+	if minter.mints != 0 || len(c6.puts)+len(sc.puts) != 0 {
+		t.Fatalf("mints=%d c6=%v sicoob=%v", minter.mints, c6.puts, sc.puts)
+	}
+}
+
+// Sem o C6 ligado (registrar nil), o Sicoob continua sendo cadastrado.
+func TestTryRegister_SemC6Ligado(t *testing.T) {
+	t.Parallel()
+	creds := bankCreds{
+		ports.BankIDC6:     {cred: completeCred()},
+		ports.BankIDSicoob: sicoobCred("chave-sicoob"),
+	}
+	sc := &statefulRegistrar{}
+	minter := &fakeMinter{ref: strings.Repeat("H", 43)}
+	logger, _ := newBufLogger()
+	s := NewWebhookRegistrationService(creds, nil, minter, testBaseURL, logger).
+		WithBankPixRegistrar(ports.BankIDSicoob, sicoobPrefix, sc)
+
+	s.TryRegister(context.Background(), "t1")
+
+	if minter.mints != 1 || len(sc.puts) != 1 {
+		t.Fatalf("mints=%d sicoob=%v", minter.mints, sc.puts)
+	}
+}
+
+func TestClassifyBankWebhookRegistration(t *testing.T) {
+	t.Parallel()
+	url := testBaseURL + sicoobPrefix + strings.Repeat("A", 43)
+	if got := ClassifyBankWebhookRegistration(context.Background(), nil, testBaseURL, sicoobPrefix, "t1", url); got != RegistrationHealthLive {
+		t.Fatalf("got %v", got)
+	}
+	if got := ClassifyBankWebhookRegistration(context.Background(), nil, testBaseURL, webhookCallbackPathPrefix, "t1", url); got != RegistrationHealthStale {
+		t.Fatalf("prefixo de outro banco: got %v", got)
+	}
+}

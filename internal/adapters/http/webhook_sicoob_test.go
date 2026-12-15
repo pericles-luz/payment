@@ -46,6 +46,13 @@ type sicoobFixture struct {
 
 func newSicoobFixture(t *testing.T) *sicoobFixture {
 	t.Helper()
+	return newSicoobFixtureOpts(t, false, false)
+}
+
+// newSicoobFixtureOpts optionally wires the bank resolver (as production does) and
+// gives the tenant a Sicoob credential.
+func newSicoobFixtureOpts(t *testing.T, withResolver, sicoobCred bool) *sicoobFixture {
+	t.Helper()
 	store := persistence.NewStore()
 	creds := secret.NewStore(nil)
 	spy := &bankSpy{StubProvider: bank.NewStubProvider(creds)}
@@ -63,12 +70,21 @@ func newSicoobFixture(t *testing.T) *sicoobFixture {
 	if _, err := admin.SetEndpointPrice(context.Background(), tn.ID(), "pix.create", 50); err != nil {
 		t.Fatal(err)
 	}
+	if sicoobCred {
+		if err := creds.SetBankCredential(context.Background(), tn.ID(), ports.BankIDSicoob, "app-coop", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
 	auth := httpadapter.NewStaticTokenAuth(map[string]string{tenantToken: tn.ID()}, nil,
 		map[string]httpadapter.WebhookIdentity{webhookRef: {TenantID: tn.ID()}})
-	srv := httpadapter.NewServer(httpadapter.Config{
+	cfg := httpadapter.Config{
 		Charges: app.NewChargeService(deps), Admin: admin, Webhooks: app.NewWebhookService(deps),
 		TenantAuth: auth, AdminAuth: auth, WebhookAuth: auth,
-	})
+	}
+	if withResolver {
+		cfg.BankResolver = httpadapter.NewBankResolver([]string{ports.BankIDC6, ports.BankIDSicoob}, creds)
+	}
+	srv := httpadapter.NewServer(cfg)
 	return &sicoobFixture{handler: srv.Router(), tenantID: tn.ID(), spy: spy}
 }
 
@@ -190,5 +206,70 @@ func TestSicoobWebhookRejeicoes(t *testing.T) {
 		if rec := postRaw(t, f.handler, tc.path, []byte(tc.body)); rec.Code != tc.want {
 			t.Errorf("%s: code = %d, quer %d", tc.name, rec.Code, tc.want)
 		}
+	}
+}
+
+// Uma cobrança que o gateway não criou (feita pelo cooperado no app do Sicoob, na
+// mesma chave) não trava as outras do mesmo aviso, e é reconhecida: senão o Sicoob
+// reentregaria o lote até desistir.
+func TestSicoobWebhookCobrancaAlheiaNaoTravaOLote(t *testing.T) {
+	t.Parallel()
+	f := newSicoobFixture(t)
+	id, tx := f.seed(t, "k1")
+	f.spy.MarkSettled(f.tenantID, tx)
+	body := []byte(`{"pix":[{"endToEndId":"E0","txid":"cobrancafeitanoappdosicoob0001"},` +
+		`{"endToEndId":"E1","txid":"` + tx + `"}]}`)
+	rec := postRaw(t, f.handler, "/webhooks/sicoob/"+webhookRef, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if got := f.status(t, id); got != "paid" {
+		t.Fatalf("status = %s, quer paid", got)
+	}
+}
+
+// Uma falha real (liquidação ainda não visível) não impede as outras de liquidar, e o
+// lote volta não-2xx para o Sicoob reentregar.
+func TestSicoobWebhookFalhaNaoImpedeOsOutros(t *testing.T) {
+	t.Parallel()
+	f := newSicoobFixture(t)
+	idLag, txLag := f.seed(t, "k1")
+	idOk, txOk := f.seed(t, "k2")
+	f.spy.MarkSettled(f.tenantID, txOk)
+	body := []byte(`{"pix":[{"endToEndId":"E1","txid":"` + txLag + `"},{"endToEndId":"E2","txid":"` + txOk + `"}]}`)
+	rec := postRaw(t, f.handler, "/webhooks/sicoob/"+webhookRef, body)
+	if rec.Code/100 == 2 {
+		t.Fatalf("code = %d, quer não-2xx", rec.Code)
+	}
+	if got := f.status(t, idOk); got != "paid" {
+		t.Fatalf("a segunda cobrança devia liquidar: %s", got)
+	}
+	if got := f.status(t, idLag); got == "paid" {
+		t.Fatal("a primeira não podia liquidar")
+	}
+}
+
+// O ref é por tenant: um tenant que não recebe pelo Sicoob leva o mesmo 401 de um ref
+// desconhecido; com a credencial Sicoob, passa.
+func TestSicoobWebhookTenantSemSicoob(t *testing.T) {
+	t.Parallel()
+	semSicoob := newSicoobFixtureOpts(t, true, false)
+	body := []byte(`{"pix":[{"endToEndId":"E1","txid":"qualquer"}]}`)
+	if rec := postRaw(t, semSicoob.handler, "/webhooks/sicoob/"+webhookRef, body); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("sem Sicoob: code = %d, quer 401", rec.Code)
+	}
+	if len(semSicoob.spy.seen()) != 0 {
+		t.Fatal("não devia reler nada")
+	}
+
+	comSicoob := newSicoobFixtureOpts(t, true, true)
+	id, tx := comSicoob.seed(t, "k1")
+	comSicoob.spy.MarkSettled(comSicoob.tenantID, tx)
+	if rec := postRaw(t, comSicoob.handler, "/webhooks/sicoob/"+webhookRef,
+		[]byte(`{"pix":[{"endToEndId":"E1","txid":"`+tx+`"}]}`)); rec.Code != http.StatusOK {
+		t.Fatalf("com Sicoob: code = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if comSicoob.status(t, id) != "paid" {
+		t.Fatal("com Sicoob: devia liquidar")
 	}
 }

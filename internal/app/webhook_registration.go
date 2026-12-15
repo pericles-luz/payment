@@ -127,6 +127,12 @@ func ClassifyWebhookRegistration(ctx context.Context, refs WebhookRefLookup, bas
 	return classifyWebhookRegistration(ctx, refs, baseURL+webhookCallbackPathPrefix, tenantID, registeredURL)
 }
 
+// ClassifyBankWebhookRegistration is ClassifyWebhookRegistration for another bank's
+// callback prefix (pathPrefix like "/webhooks/sicoob/").
+func ClassifyBankWebhookRegistration(ctx context.Context, refs WebhookRefLookup, baseURL, pathPrefix, tenantID, registeredURL string) RegistrationHealth {
+	return classifyWebhookRegistration(ctx, refs, baseURL+pathPrefix, tenantID, registeredURL)
+}
+
 // classifyWebhookRegistration is ClassifyWebhookRegistration for any bank's callback
 // prefix (baseURL + "/webhooks/<bank>/").
 func classifyWebhookRegistration(ctx context.Context, refs WebhookRefLookup, prefix, tenantID, registeredURL string) RegistrationHealth {
@@ -259,7 +265,9 @@ func (s *WebhookRegistrationService) WithBankPixRegistrar(bankID, pathPrefix str
 }
 
 func (s *WebhookRegistrationService) ready() bool {
-	return s != nil && s.creds != nil && s.registrar != nil && s.minter != nil && s.baseURL != ""
+	// The C6 registrar is no longer required on its own: a deployment with only the
+	// other banks wired still keeps their callbacks registered.
+	return s != nil && s.creds != nil && (s.registrar != nil || len(s.banks) > 0) && s.minter != nil && s.baseURL != ""
 }
 
 // TryRegister attempts to register (and confirm) tenantID's PIX settlement webhook with
@@ -297,12 +305,16 @@ func (s *WebhookRegistrationService) TryRegister(ctx context.Context, tenantID s
 	// aborts the whole attempt: minting would revoke the ref that bank's live
 	// registration carries, and that bank would not be re-registered here.
 	var channels []webhookChannel
-	chave, ok := s.creditorKey(ctx, tenantID, ports.BankIDC6)
-	if !ok {
-		return
-	}
-	if chave != "" {
-		channels = s.channelsFor(tenantID, chave)
+	var chave string
+	if s.registrar != nil {
+		var ok bool
+		chave, ok = s.creditorKey(ctx, tenantID, ports.BankIDC6)
+		if !ok {
+			return
+		}
+		if chave != "" {
+			channels = s.channelsFor(tenantID, chave)
+		}
 	}
 	for _, b := range s.banks {
 		key, ok := s.creditorKey(ctx, tenantID, b.bankID)
@@ -545,6 +557,14 @@ func (s *WebhookRegistrationService) gate(ctx context.Context, tenantID, chave s
 		switch {
 		case errors.Is(err, shared.ErrNotFound):
 			needs = true
+			continue
+		case err != nil && ch.pathPrefix != "":
+			// Another bank failing to answer must not hold the C6 channels hostage. It
+			// does not trigger a mint by itself; if something else does, this channel is
+			// re-registered with the rest (best-effort, like any other).
+			s.logger.WarnContext(ctx, "webhook in-flow registration: readback failed for this channel, not blocking the others",
+				slog.String("tenant_id", tenantID), slog.String("channel", ch.name),
+				slog.String("pix_key", maskPixKey(ch.key(chave))), slog.String("error", err.Error()))
 			continue
 		case err != nil:
 			s.logger.WarnContext(ctx, "webhook in-flow registration: readback failed, skipping",
