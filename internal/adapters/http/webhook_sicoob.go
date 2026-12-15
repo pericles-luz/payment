@@ -31,24 +31,24 @@ type sicoobWebhookNotification struct {
 // without txid (a transfer straight to the key, no charge behind it) has nothing
 // to reconcile and is acknowledged.
 func (s *Server) handleSicoobWebhook(w http.ResponseWriter, r *http.Request) {
-	id, raw, ok := s.readAuthenticatedWebhook(w, r)
+	id, raw, ok := s.readAuthenticatedWebhook(w, r, ports.BankIDSicoob)
 	if !ok {
 		return
 	}
 	var note sicoobWebhookNotification
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(&note); err != nil {
-		s.logWebhookReject(r.Context(), id.TenantID, "decode_failed", raw, err)
+		s.logWebhookReject(r.Context(), ports.BankIDSicoob, id.TenantID, "decode_failed", raw, err)
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if dec.More() {
-		s.logWebhookReject(r.Context(), id.TenantID, "trailing_data", raw, nil)
+		s.logWebhookReject(r.Context(), ports.BankIDSicoob, id.TenantID, "trailing_data", raw, nil)
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if len(note.Pix) == 0 {
-		s.logWebhookReject(r.Context(), id.TenantID, "unresolved_shape", raw, nil)
+		s.logWebhookReject(r.Context(), ports.BankIDSicoob, id.TenantID, "unresolved_shape", raw, nil)
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -72,17 +72,17 @@ func (s *Server) handleSicoobWebhook(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			// A failure answers non-2xx so the Sicoob redelivers the whole
 			// notification; the txids already settled are deduplicated then.
-			s.logWebhookReject(r.Context(), id.TenantID, "handler_failed", raw, err)
+			s.logWebhookReject(r.Context(), ports.BankIDSicoob, id.TenantID, "handler_failed", raw, err)
 			writeDomainError(w, r, err)
 			return
 		}
 		keys = append(keys, eventKey)
 	}
 	if len(keys) == 0 {
-		s.logWebhookAccepted(r.Context(), id.TenantID, "sicoob-pix|sem-txid", raw)
+		s.logWebhookAccepted(r.Context(), ports.BankIDSicoob, id.TenantID, "sicoob-pix|sem-txid", raw)
 	}
 	for _, k := range keys {
-		s.logWebhookAccepted(r.Context(), id.TenantID, k, raw)
+		s.logWebhookAccepted(r.Context(), ports.BankIDSicoob, id.TenantID, k, raw)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "accepted"})
 }
