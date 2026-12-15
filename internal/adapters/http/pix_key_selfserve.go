@@ -1,12 +1,20 @@
 package http
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/ia-dev-sindireceita/payment/internal/ports"
+)
 
 // setCreditorKeyRequest is the self-serve PIX-key payload: the tenant's registered
 // receiving key (chave do recebedor). There is NO tenant field, deliberately — see
 // handleTenantSetCreditorKey.
 type setCreditorKeyRequest struct {
 	CreditorKey string `json:"creditor_key"`
+	// Bank names which of the tenant's credentials receives the key. Empty is the
+	// retro-compatible default (c6); anything outside the self-serve allow-list is
+	// a 400 with no echo, exactly like the credential intake.
+	Bank string `json:"bank,omitempty"`
 }
 
 // creditorKeyView confirms the write WITHOUT echoing the key.
@@ -43,11 +51,16 @@ func (s *Server) handleTenantSetCreditorKey(w http.ResponseWriter, r *http.Reque
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	bank := ports.NormalizeBankID(req.Bank)
+	if !isSelfServeBank(bank) {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
 	if s.console == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
-	if err := s.console.SetCreditorKeySelfServe(r.Context(), tenantID, req.CreditorKey); err != nil {
+	if err := s.console.SetCreditorKeySelfServe(r.Context(), tenantID, bank, req.CreditorKey); err != nil {
 		writeDomainError(w, r, err)
 		return
 	}

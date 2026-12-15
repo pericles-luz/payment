@@ -24,8 +24,8 @@ func TestConsoleListBanks_EmptyThenConfigured(t *testing.T) {
 		t.Fatalf("empty list = %d (%v), want 0", len(banks), err)
 	}
 	addable, err := svc.AddableBankSlugs(ctx, "t1")
-	if err != nil || len(addable) != 1 || addable[0] != ports.BankIDC6 {
-		t.Fatalf("addable = %v (%v), want [c6]", addable, err)
+	if err != nil || len(addable) != 2 || addable[0] != ports.BankIDC6 || addable[1] != ports.BankIDSicoob {
+		t.Fatalf("addable = %v (%v), want [c6 sicoob]", addable, err)
 	}
 
 	// Configure C6 → it appears as a configured bank and is no longer addable.
@@ -39,8 +39,19 @@ func TestConsoleListBanks_EmptyThenConfigured(t *testing.T) {
 	if banks[0].Slug != ports.BankIDC6 || !banks[0].CredentialSet || banks[0].ClientID != "cid-1" {
 		t.Fatalf("bank row = %+v", banks[0])
 	}
+	if addable, _ := svc.AddableBankSlugs(ctx, "t1"); len(addable) != 1 || addable[0] != ports.BankIDSicoob {
+		t.Fatalf("addable after configure = %v, want [sicoob]", addable)
+	}
+
+	// Configure Sicoob (bare client_id, no secret) → both banks listed, selector exhausted.
+	if err := creds.SetBankCredential(ctx, "t1", ports.BankIDSicoob, "coop-app", ""); err != nil {
+		t.Fatalf("seed sicoob cred: %v", err)
+	}
+	if banks, _ := svc.ListBanks(ctx, "t1"); len(banks) != 2 || banks[1].Slug != ports.BankIDSicoob {
+		t.Fatalf("configured list = %+v, want [c6 sicoob]", banks)
+	}
 	if addable, _ := svc.AddableBankSlugs(ctx, "t1"); len(addable) != 0 {
-		t.Fatalf("addable after configure = %v, want []", addable)
+		t.Fatalf("addable after both = %v, want []", addable)
 	}
 }
 

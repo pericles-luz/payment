@@ -27,7 +27,7 @@ func TestSetCreditorKey_PreservesSecretAndClientID(t *testing.T) {
 	st := seedCred(tenantID, clientID, secretVal)
 
 	const key = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
-	if err := st.SetCreditorKey(context.Background(), tenantID, key); err != nil {
+	if err := st.SetCreditorKey(context.Background(), tenantID, "", key); err != nil {
 		t.Fatalf("set creditor key: %v", err)
 	}
 	got, err := st.GetBankCredential(context.Background(), tenantID, ports.BankIDC6)
@@ -54,7 +54,7 @@ func TestSetBankCredential_PreservesCreditorKey(t *testing.T) {
 	st := seedCred(tenantID, "client-old", "secret-old")
 
 	const key = "recebedor@acme.com.br"
-	if err := st.SetCreditorKey(context.Background(), tenantID, key); err != nil {
+	if err := st.SetCreditorKey(context.Background(), tenantID, "", key); err != nil {
 		t.Fatalf("set creditor key: %v", err)
 	}
 	// Admin rotates the client secret.
@@ -76,7 +76,7 @@ func TestSetBankCredential_PreservesCreditorKey(t *testing.T) {
 func TestSetCreditorKey_UnknownTenantNotFound(t *testing.T) {
 	t.Parallel()
 	st := secret.NewStore(map[string]ports.BankCredential{})
-	err := st.SetCreditorKey(context.Background(), "ghost", "a1b2c3d4-e5f6-7890-abcd-ef1234567890")
+	err := st.SetCreditorKey(context.Background(), "ghost", "", "a1b2c3d4-e5f6-7890-abcd-ef1234567890")
 	if !errors.Is(err, shared.ErrNotFound) {
 		t.Fatalf("want ErrNotFound for tenant without a credential, got %v", err)
 	}
@@ -85,10 +85,10 @@ func TestSetCreditorKey_UnknownTenantNotFound(t *testing.T) {
 func TestSetCreditorKey_RejectsEmptyInputs(t *testing.T) {
 	t.Parallel()
 	st := seedCred("t1", "c", "s")
-	if err := st.SetCreditorKey(context.Background(), "", "a1b2c3d4-e5f6-7890-abcd-ef1234567890"); !errors.Is(err, shared.ErrValidation) {
+	if err := st.SetCreditorKey(context.Background(), "", "", "a1b2c3d4-e5f6-7890-abcd-ef1234567890"); !errors.Is(err, shared.ErrValidation) {
 		t.Errorf("empty tenant: want validation error, got %v", err)
 	}
-	if err := st.SetCreditorKey(context.Background(), "t1", ""); !errors.Is(err, shared.ErrValidation) {
+	if err := st.SetCreditorKey(context.Background(), "t1", "", ""); !errors.Is(err, shared.ErrValidation) {
 		t.Errorf("empty key: want validation error, got %v", err)
 	}
 }
@@ -124,7 +124,7 @@ func TestSetCreditorKey_ShapeValidation(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			st := seedCred("t1", "client", "secret")
-			err := st.SetCreditorKey(context.Background(), "t1", c.key)
+			err := st.SetCreditorKey(context.Background(), "t1", "", c.key)
 			if c.ok && err != nil {
 				t.Fatalf("key %q: want accepted, got %v", c.key, err)
 			}
@@ -147,11 +147,33 @@ func TestSetCreditorKey_ErrorNeverEchoesKey(t *testing.T) {
 	t.Parallel()
 	st := seedCred("t1", "client", "secret")
 	const bad = "super-secret-routing-target-typo"
-	err := st.SetCreditorKey(context.Background(), "t1", bad)
+	err := st.SetCreditorKey(context.Background(), "t1", "", bad)
 	if err == nil {
 		t.Fatal("want error for malformed key")
 	}
 	if strings.Contains(err.Error(), bad) {
 		t.Fatalf("error leaked the key value: %q", err.Error())
+	}
+}
+
+// Sicoob: credential without secret, creditor key on the Sicoob entry only.
+func TestSicoobCredentialWithoutSecretAndPerBankCreditorKey(t *testing.T) {
+	t.Parallel()
+	st := seedCred("t1", "client-1", "S3cr3t")
+	ctx := context.Background()
+	if err := st.SetBankCredential(ctx, "t1", ports.BankIDSicoob, "app-coop", ""); err != nil {
+		t.Fatalf("sicoob without secret: %v", err)
+	}
+	if err := st.SetBankCredential(ctx, "t2", ports.BankIDC6, "cid", ""); !errors.Is(err, shared.ErrValidation) {
+		t.Fatalf("c6 without secret: want validation error, got %v", err)
+	}
+	const key = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+	if err := st.SetCreditorKey(ctx, "t1", ports.BankIDSicoob, key); err != nil {
+		t.Fatalf("sicoob creditor key: %v", err)
+	}
+	sicoob, _ := st.GetBankCredential(ctx, "t1", ports.BankIDSicoob)
+	c6, _ := st.GetBankCredential(ctx, "t1", ports.BankIDC6)
+	if sicoob.CreditorKey != key || c6.CreditorKey != "" || c6.Secret != "S3cr3t" {
+		t.Fatalf("sicoob=%+v c6=%+v", sicoob, c6)
 	}
 }

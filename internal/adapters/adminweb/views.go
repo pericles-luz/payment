@@ -144,6 +144,8 @@ func bankDisplayName(slug string) string {
 	switch slug {
 	case ports.BankIDC6:
 		return "C6 Bank"
+	case ports.BankIDSicoob:
+		return "Sicoob"
 	default:
 		return strings.ToUpper(slug)
 	}
@@ -169,6 +171,11 @@ type BankRow struct {
 
 // CreditorKeySet reports whether a creditor (PIX) key is pinned for this bank.
 func (r BankRow) CreditorKeySet() bool { return strings.TrimSpace(r.CreditorKey) != "" }
+
+// PlatformAuth reports whether this bank authenticates the tenant's OAuth2 client
+// with the PLATFORM's mTLS certificate (Sicoob): the credential is a bare client_id
+// and there is no per-tenant secret or certificate to collect.
+func (r BankRow) PlatformAuth() bool { return !ports.BankUsesTenantCertificate(r.Slug) }
 
 // CertMeta is the template-facing projection of a bank's mTLS certificate. It is
 // PUBLIC metadata only — there is no private-key field by construction, so it can

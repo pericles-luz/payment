@@ -95,7 +95,7 @@ func TestResealRotatesCredentialKEK(t *testing.T) {
 	if err := oldV.SetBankCredential(ctx, "tnt", "c6", "cid", "the-secret"); err != nil {
 		t.Fatalf("set: %v", err)
 	}
-	if err := oldV.SetCreditorKey(ctx, "tnt", "pix-key@example.com"); err != nil {
+	if err := oldV.SetCreditorKey(ctx, "tnt", "", "pix-key@example.com"); err != nil {
 		t.Fatalf("set ck: %v", err)
 	}
 

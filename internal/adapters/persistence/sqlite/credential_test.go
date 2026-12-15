@@ -95,7 +95,7 @@ func TestCredentialVaultEncryptedAtRest(t *testing.T) {
 	if err := v.SetBankCredential(ctx, "tnt-1", "c6", "client-1", "PLAINTEXT-SECRET"); err != nil {
 		t.Fatalf("set: %v", err)
 	}
-	if err := v.SetCreditorKey(ctx, "tnt-1", "12345678000199"); err != nil {
+	if err := v.SetCreditorKey(ctx, "tnt-1", "", "12345678000199"); err != nil {
 		t.Fatalf("set creditor: %v", err)
 	}
 
@@ -200,7 +200,7 @@ func TestCredentialVaultRotatePreservesCreditorKey(t *testing.T) {
 	if err := v.SetBankCredential(ctx, "tnt-1", "c6", "cid", "sec-1"); err != nil {
 		t.Fatalf("set: %v", err)
 	}
-	if err := v.SetCreditorKey(ctx, "tnt-1", "12345678000199"); err != nil {
+	if err := v.SetCreditorKey(ctx, "tnt-1", "", "12345678000199"); err != nil {
 		t.Fatalf("set creditor: %v", err)
 	}
 	// Rotate the secret.
@@ -228,7 +228,7 @@ func TestCredentialVaultSetCreditorKeyGuards(t *testing.T) {
 	ctx := context.Background()
 	v := newCredentialVault(t, db)
 
-	if err := v.SetCreditorKey(ctx, "no-cred", "12345678000199"); !errors.Is(err, shared.ErrNotFound) {
+	if err := v.SetCreditorKey(ctx, "no-cred", "", "12345678000199"); !errors.Is(err, shared.ErrNotFound) {
 		t.Fatalf("no existing credential: want ErrNotFound, got %v", err)
 	}
 
@@ -236,13 +236,13 @@ func TestCredentialVaultSetCreditorKeyGuards(t *testing.T) {
 		t.Fatalf("set: %v", err)
 	}
 	var ve *shared.ValidationError
-	if err := v.SetCreditorKey(ctx, "tnt-1", ""); !errors.As(err, &ve) {
+	if err := v.SetCreditorKey(ctx, "tnt-1", "", ""); !errors.As(err, &ve) {
 		t.Fatalf("empty key: want ValidationError, got %v", err)
 	}
-	if err := v.SetCreditorKey(ctx, "tnt-1", "not a pix key"); !errors.As(err, &ve) {
+	if err := v.SetCreditorKey(ctx, "tnt-1", "", "not a pix key"); !errors.As(err, &ve) {
 		t.Fatalf("malformed key: want ValidationError, got %v", err)
 	}
-	if err := v.SetCreditorKey(ctx, "", "12345678000199"); !errors.As(err, &ve) {
+	if err := v.SetCreditorKey(ctx, "", "", "12345678000199"); !errors.As(err, &ve) {
 		t.Fatalf("empty tenant: want ValidationError, got %v", err)
 	}
 }
@@ -377,5 +377,38 @@ func TestCredentialVaultListTenantsWithC6Credential(t *testing.T) {
 		if !got[want] {
 			t.Errorf("missing %q in result", want)
 		}
+	}
+}
+
+// TestCredentialVaultSicoobSemSecret: a Sicoob credential is a bare client_id (the
+// platform certificate authenticates the OAuth2 client), so an empty secret is
+// accepted for it while C6 still requires one. The creditor key lands on the named
+// bank's row and never on the other bank's.
+func TestCredentialVaultSicoobSemSecret(t *testing.T) {
+	t.Parallel()
+	_, db := openVaultDB(t)
+	ctx := context.Background()
+	v := newCredentialVault(t, db)
+
+	if err := v.SetBankCredential(ctx, "tnt-1", "sicoob", "app-coop", ""); err != nil {
+		t.Fatalf("sicoob without secret: %v", err)
+	}
+	var ve *shared.ValidationError
+	if err := v.SetBankCredential(ctx, "tnt-1", "c6", "cid", ""); !errors.As(err, &ve) {
+		t.Fatalf("c6 without secret: want ValidationError, got %v", err)
+	}
+	if err := v.SetBankCredential(ctx, "tnt-1", "c6", "cid", "sec"); err != nil {
+		t.Fatalf("c6: %v", err)
+	}
+	if err := v.SetCreditorKey(ctx, "tnt-1", "sicoob", "12345678000199"); err != nil {
+		t.Fatalf("sicoob creditor key: %v", err)
+	}
+	sicoob, err := v.GetBankCredential(ctx, "tnt-1", "sicoob")
+	if err != nil || sicoob.ClientID != "app-coop" || sicoob.Secret != "" || sicoob.CreditorKey != "12345678000199" {
+		t.Fatalf("sicoob row = %+v (%v)", sicoob, err)
+	}
+	c6, err := v.GetBankCredential(ctx, "tnt-1", "c6")
+	if err != nil || c6.Secret != "sec" || c6.CreditorKey != "" {
+		t.Fatalf("c6 row = %+v (%v)", c6, err)
 	}
 }

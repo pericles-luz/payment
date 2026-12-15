@@ -146,7 +146,7 @@ type CredentialVault interface {
 	GetBankCredential(ctx context.Context, tenantID, bankID string) (ports.BankCredential, error)
 	SetBankCredential(ctx context.Context, tenantID, bankID, clientID, secretVal string) error
 	DeleteBankCredential(ctx context.Context, tenantID, bankID string) error
-	SetCreditorKey(ctx context.Context, tenantID, creditorKey string) error
+	SetCreditorKey(ctx context.Context, tenantID, bankID, creditorKey string) error
 	ListTenantsWithC6Credential(ctx context.Context) ([]string, error)
 	FindTenantsByCreditorKey(ctx context.Context, bankID, creditorKey string) ([]string, error)
 	FindTenantsByClientID(ctx context.Context, bankID, clientID string) ([]string, error)

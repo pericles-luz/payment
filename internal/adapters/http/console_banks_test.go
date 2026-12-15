@@ -52,7 +52,21 @@ func TestConsoleBankListEmptyAndConfigured(t *testing.T) {
 	if strings.Contains(body, "s3cr3t") {
 		t.Fatalf("secret leaked into bank list")
 	}
-	// Selector is exhausted → explanatory copy, no add form fields.
+	// Sicoob is still addable.
+	if !strings.Contains(body, `<option value="sicoob">Sicoob</option>`) {
+		t.Fatalf("expected Sicoob in the add-bank selector: %s", body)
+	}
+
+	// Configure Sicoob (bare client_id) → the selector is exhausted and its row
+	// shows the platform certificate instead of a per-tenant one.
+	if err := f.creds.SetBankCredential(context.Background(), "t1", ports.BankIDSicoob, "coop-app", ""); err != nil {
+		t.Fatalf("seed sicoob cred: %v", err)
+	}
+	rec = consoleGet(t, f.handler, "/console/tenants/t1/banks", adminToken)
+	body = rec.Body.String()
+	if !strings.Contains(body, "da plataforma") {
+		t.Fatalf("sicoob row should show the platform certificate: %s", body)
+	}
 	if !strings.Contains(body, "já constam na lista") {
 		t.Fatalf("expected exhausted-selector copy: %s", body)
 	}

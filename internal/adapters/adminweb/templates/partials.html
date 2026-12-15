@@ -165,7 +165,7 @@
          hx-get="/console/tenants/{{.TenantID}}/banks/{{.Slug}}" hx-target="#main" hx-push-url="true">{{.DisplayName}}</a></td>
   <td><code>{{.Slug}}</code></td>
   <td>{{template "cred_status_badge" .CredentialSet}}</td>
-  <td>{{template "cert_status_badge" .Cert}}</td>
+  <td>{{if .PlatformAuth}}<span class="badge badge--muted"><span class="dot" aria-hidden="true"></span>da plataforma</span>{{else}}{{template "cert_status_badge" .Cert}}{{end}}</td>
   <td>{{template "status_badge" .}}</td>
 </tr>
 {{end}}
@@ -275,7 +275,11 @@
   {{if .CredSaved}}<div class="banner banner--success" role="status">Credencial salva. O segredo foi gravado no cofre e não é exibido novamente.</div>{{end}}
   {{if .Errors.form}}<div class="banner banner--danger" role="alert">{{.Errors.form}}</div>{{end}}
 
+  {{if .Bank.PlatformAuth}}
+  <p class="muted">Este banco autentica com o certificado da plataforma: basta o Client ID da aplicação que o cooperado criou vinculada à plataforma. Não há secret nem certificado por empresa.</p>
+  {{else}}
   <p class="muted">O segredo é gravado uma única vez no cofre (write-only). Esta tela nunca reexibe um segredo já configurado.</p>
+  {{end}}
 
   <div class="field{{if .Errors.client_id}} has-error{{end}}">
     <label for="f-client">Client ID *</label>
@@ -284,12 +288,16 @@
     {{if .Errors.client_id}}<span class="error" id="e-client" role="alert">{{.Errors.client_id}}</span>{{end}}
   </div>
 
+  {{if not .Bank.PlatformAuth}}
   <div class="field{{if .Errors.secret}} has-error{{end}}">
     <label for="f-secret">Secret *</label>
     <input id="f-secret" name="secret" type="password" required autocomplete="off"
            {{if .Errors.secret}}aria-invalid="true" aria-describedby="e-secret"{{else}}aria-describedby="h-secret"{{end}}>
     {{if .Errors.secret}}<span class="error" id="e-secret" role="alert">{{.Errors.secret}}</span>{{else}}<span class="help" id="h-secret">Não é armazenado em texto na aplicação; vai direto ao cofre.</span>{{end}}
   </div>
+  {{else if .Errors.secret}}
+  <div class="banner banner--danger" role="alert">{{.Errors.secret}}</div>
+  {{end}}
 
   <div class="form-actions">
     <button class="btn btn--primary" type="submit">Salvar credencial</button>
@@ -521,6 +529,7 @@
       hx-target="#creditor-card" hx-swap="outerHTML"
       {{if .Bank.CreditorKeySet}}hx-confirm="Substituir a chave do recebedor atual? As novas cobranças PIX passam a ser registradas sob a chave nova."{{end}}>
   <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input type="hidden" name="bank" value="{{.Bank.Slug}}">
   <h2>Chave PIX do recebedor</h2>
   {{if .CreditorSaved}}<div class="banner banner--success" role="status">Chave do recebedor salva. Novas cobranças PIX serão registradas sob esta chave.</div>{{end}}
   {{if .Errors.form}}<div class="banner banner--danger" role="alert">{{.Errors.form}}</div>{{end}}

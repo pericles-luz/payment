@@ -47,7 +47,7 @@ type creditorKeyRecorder struct {
 	writes int
 }
 
-func (c *creditorKeyRecorder) SetCreditorKey(context.Context, string, string) error {
+func (c *creditorKeyRecorder) SetCreditorKey(context.Context, string, string, string) error {
 	c.writes++
 	return nil
 }

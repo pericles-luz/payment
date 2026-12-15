@@ -162,10 +162,10 @@ func (s *Store) SetBankCredential(_ context.Context, tenantID, bankID, clientID,
 	if clientID == "" {
 		return shared.NewValidationError("client_id", "is required")
 	}
-	if secret == "" {
+	bankID = defaultBankID(bankID)
+	if secret == "" && ports.BankRequiresSecret(bankID) {
 		return shared.NewValidationError("secret", "is required")
 	}
-	bankID = defaultBankID(bankID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Read-modify-write: preserve any CreditorKey already registered for this
@@ -260,17 +260,15 @@ func isTaxIDKey(key string) bool {
 }
 
 // SetCreditorKey implements ports.CreditorKeyWriter: it records a tenant's PIX
-// creditor key (chave do recebedor) on the tenant's EXISTING bank credential,
+// creditor key (chave do recebedor) on the tenant's EXISTING credential for bankID,
 // read-modify-write under s.mu so the credential's Secret and ClientID are
-// preserved (a creditor-key write must never wipe the rotation secret). The key
-// targets the tenant's default-bank credential (BankIDC6) — the payment service
-// exposes a single creditor-key write path per tenant (no bank dimension on this
-// port; ADR-0008). A tenant with no existing credential is rejected with
+// preserved (a creditor-key write must never wipe the rotation secret). An empty
+// bankID targets the default-bank credential (BankIDC6, retro-compat). A tenant with no existing credential is rejected with
 // shared.ErrNotFound: a creditor key without a bank identity is meaningless and a
 // half-credential invites the confused-deputy gap. Empty inputs and a malformed
 // PIX key are rejected as validation errors WITHOUT echoing the value (the key is
 // routing-sensitive; threat C1/C4).
-func (s *Store) SetCreditorKey(_ context.Context, tenantID, creditorKey string) error {
+func (s *Store) SetCreditorKey(_ context.Context, tenantID, bankID, creditorKey string) error {
 	if tenantID == "" {
 		return shared.NewValidationError("tenant_id", "is required")
 	}
@@ -282,7 +280,7 @@ func (s *Store) SetCreditorKey(_ context.Context, tenantID, creditorKey string) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := credKey(tenantID, defaultBankID(""))
+	key := credKey(tenantID, defaultBankID(bankID))
 	cur, ok := s.creds[key]
 	if !ok {
 		// No bank identity for this tenant — refuse rather than create a

@@ -347,13 +347,45 @@ type MessageBus interface {
 // composite (tenantID, bankID) pair (ADR-0007 / SIN-66015).
 const BankIDC6 = "c6"
 
-// knownBankIDs is the closed allow-list of bank slugs the platform has a wired
-// adapter for. A credential may be written only for a bank in this set
+// BankIDSicoob is the canonical slug for Sicoob. Its credential model differs from
+// C6: the tenant (cooperado) holds only a client_id — OAuth2 client_credentials
+// is authenticated by mTLS with the PLATFORM's certificate (the software house's
+// e-CNPJ), so there is neither a client secret nor a per-tenant certificate.
+const BankIDSicoob = "sicoob"
+
+// knownBankIDs is the closed allow-list of bank slugs the platform accepts
+// credentials for. A credential may be written only for a bank in this set
 // (deny-by-default, ADR-0007): an unknown slug is rejected at the admin boundary
-// rather than silently persisted under a bank that can never route a charge. The
-// set grows as adapters land; today only C6 is integrated.
+// rather than silently persisted under a bank that can never route a charge.
+// Membership does NOT make a bank routable: the per-request selector also requires
+// a wired adapter (registry.Banks()), so a Sicoob credential written before its
+// adapter lands stays inert.
 var knownBankIDs = map[string]struct{}{
-	BankIDC6: {},
+	BankIDC6:     {},
+	BankIDSicoob: {},
+}
+
+// banksWithoutSecret are the banks whose tenant credential is a bare client_id:
+// the OAuth2 client is authenticated by the platform's mTLS certificate instead of
+// a client secret (Sicoob).
+var banksWithoutSecret = map[string]struct{}{
+	BankIDSicoob: {},
+}
+
+// BankRequiresSecret reports whether a tenant credential for bankID must carry a
+// client secret. For a bank that authenticates by the platform certificate a
+// secret is meaningless, and a supplied one is rejected rather than silently
+// stored (it would be an unused copy of something the operator believed was live).
+func BankRequiresSecret(bankID string) bool {
+	_, without := banksWithoutSecret[bankID]
+	return !without
+}
+
+// BankUsesTenantCertificate reports whether bankID authenticates each tenant with
+// the tenant's OWN mTLS certificate (C6). Banks that use the platform certificate
+// (Sicoob) reject a per-tenant certificate upload.
+func BankUsesTenantCertificate(bankID string) bool {
+	return BankRequiresSecret(bankID)
 }
 
 // NormalizeBankID canonicalises a bank slug for the (tenantID, bankID) key: it
@@ -601,7 +633,7 @@ type CreditorKeySharingLookup interface {
 // identifier — but it IS routing-sensitive (OWASP A01 confused-deputy; ADR-0004,
 // SIN-65862), so a use-case that only needs to set the key never gains the power
 // to rotate the secret and vice versa. The key belongs to the tenant's
-// BankCredential aggregate (default bank BankIDC6, the single allow-listed bank);
+// BankCredential aggregate for the named bank (empty → default BankIDC6);
 // the adapter resolves it read-modify-write so a creditor-key write never clobbers
 // the secret/client id (ADR-0008).
 type CreditorKeyWriter interface {
@@ -613,7 +645,10 @@ type CreditorKeyWriter interface {
 	// Empty tenantID/creditorKey and a creditorKey that is not a syntactically valid
 	// PIX key are rejected as a validation error WITHOUT echoing the value (the key
 	// is routing-sensitive; threat C1/C4).
-	SetCreditorKey(ctx context.Context, tenantID, creditorKey string) error
+	//
+	// bankID names WHICH of the tenant's bank credentials receives the key; an
+	// empty bankID resolves to the default BankIDC6 (retro-compat).
+	SetCreditorKey(ctx context.Context, tenantID, bankID, creditorKey string) error
 }
 
 // CredentialEnumerator is the read-only enumeration port for the reconciliation
