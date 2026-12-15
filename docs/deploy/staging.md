@@ -8,9 +8,14 @@
 
 - **Service:** payment receptor, single Go binary `cmd/api`.
 - **Listens:** `:8080`, `/healthz`, published at `payment.lmhost.com.br`.
-- **Host:** `pre-prod`, SSH on `201.23.79.48:22`, behind the Caddy balancer
+- **Host:** `pre-prod`, private IP `172.18.1.82`, behind the Caddy balancer
   ([`cutover-lmhost.md`](cutover-lmhost.md), 21/08/2026). Was `143.198.66.140` behind
   HAProxy before the cutover.
+- **SSH (dez/2026):** a porta 22 pública das máquinas da lmhost foi fechada; o único
+  ponto de entrada SSH é o balanceador `lmhost.com.br` (`201.23.82.60`). O CD entra como
+  `jump-payment@lmhost.com.br` (mesma chave de CI, sem shell, só encaminha para
+  `172.18.1.82:22`) e chega em `payment@172.18.1.82` via `ProxyJump`. O workflow fixa as
+  duas chaves de host e escreve o `~/.ssh/config` (alias `payment-prod`) por conta própria.
 - **Decision:** durable CD, Opção A ([SIN-65858](/SIN/issues/SIN-65858), [SIN-65900](/SIN/issues/SIN-65900)).
 
 > 🔐 **No secret is ever pasted into a Paperclip thread.** The C6 client cert/key,
@@ -178,16 +183,16 @@ repo (the fork has none and the job is a no-op there). Names used by `cd-stg.yml
 | Secret | Value |
 |--------|-------|
 | `PAYMENT_STG_SSH_KEY` | the **private** `payment-cd` key (full PEM, including header/footer) |
-| `PAYMENT_STG_HOST` | SSH address of the deploy target — **`201.23.79.48` (`pre-prod`) since the lmhost cutover of 21/08/2026**; was `143.198.66.140` before it |
+| `PAYMENT_STG_HOST` | **não é mais usado pelo workflow** (dez/2026: SSH via salto, alias `payment-prod` → `172.18.1.82`). Guardava `201.23.79.48`, o NAT público do `pre-prod` |
 | `PAYMENT_STG_USER` | `payment` |
-| `PAYMENT_STG_HOST_KEY` | the `ssh-keyscan` line from step 6, captured against that same address (no TOFU) |
+| `PAYMENT_STG_HOST_KEY` | legado: pin de `201.23.79.48`; ainda instalado, mas as chaves que valem (balanceador e `172.18.1.82`) estão fixadas no próprio `cd-stg.yml` |
 | `PAYMENT_STG_SMOKE_URL` | `https://payment.lmhost.com.br` (the workflow appends `/healthz`) |
 
-> `PAYMENT_STG_HOST` is the **SSH** address and is not the address that serves the
-> site: `pre-prod` has no public IP on an interface, it is per-port NAT with only 22
-> forwarded, and HTTPS arrives through the Caddy balancer. So `PAYMENT_STG_HOST` and
-> `PAYMENT_STG_SMOKE_URL` legitimately point at different places — see
-> [`cutover-lmhost.md`](cutover-lmhost.md).
+> SSH e HTTPS chegam por caminhos diferentes: o SSH passa pelo salto
+> `jump-payment@lmhost.com.br` até `172.18.1.82:22` (a porta 22 pública do `pre-prod`
+> foi fechada; antes era NAT por porta com só a 22 encaminhada), e o HTTPS chega pelo
+> Caddy do balanceador. Por isso o host de SSH e `PAYMENT_STG_SMOKE_URL` apontam para
+> lugares diferentes — veja [`cutover-lmhost.md`](cutover-lmhost.md).
 
 ```bash
 # example with gh CLI (run where the private key file lives):
@@ -386,9 +391,10 @@ reading before touching keys, because the obvious suspects were all innocent.
 
    A line like `Connection closed by authenticating user payment <IP> [preauth]`
    timestamped at the failure proves host, port and **user** are all correct — the
-   runner arrived and only the key was refused. `<IP>` is an Azure address (the
-   GitHub runner). No such line means the connection never landed: suspect
-   `PAYMENT_STG_HOST`, NAT/port-forwarding or the firewall instead.
+   runner arrived and only the key was refused. Since the SSH jump (dez/2026) `<IP>`
+   is the balancer's private address, not the GitHub runner. No such line means the
+   connection never landed: suspect the jump (`jump-payment` on `lmhost.com.br`, its
+   `permitopen="172.18.1.82:22"`, the pinned host keys in `cd-stg.yml`) or the firewall.
 
 2. **Is the key in the path `sshd` actually reads?** This is the one that bit us:
 
@@ -413,7 +419,9 @@ reading before touching keys, because the obvious suspects were all innocent.
    safe to run against a live host — it installs nothing and restarts nothing:
 
    ```bash
-   ssh -i payment-cd payment@"$STG_HOST" preflight     # → "[payment-deploy] preflight ok"
+   ssh -o IdentitiesOnly=yes -i payment-cd \
+     -o ProxyCommand='ssh -i payment-cd -o IdentitiesOnly=yes -W %h:%p jump-payment@lmhost.com.br' \
+     payment@172.18.1.82 preflight                     # → "[payment-deploy] preflight ok"
    ```
 
 4. **Only then suspect the key material itself.** Compare the fingerprint authorized on
