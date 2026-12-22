@@ -15,6 +15,22 @@ type fakeTransmitter struct {
 	receipt Receipt
 	err     error
 	lastXML []byte
+
+	// found is what Find answers per DPS Id; an absent id is ErrNotFound.
+	found   map[string]Receipt
+	findErr error
+	finds   int
+}
+
+func (f *fakeTransmitter) Find(_ context.Context, _, dpsID string) (Receipt, error) {
+	f.finds++
+	if f.findErr != nil {
+		return Receipt{}, f.findErr
+	}
+	if r, ok := f.found[dpsID]; ok {
+		return r, nil
+	}
+	return Receipt{}, ErrNotFound
 }
 
 func (f *fakeTransmitter) Transmit(_ context.Context, _ string, signedDPS []byte) (Receipt, error) {

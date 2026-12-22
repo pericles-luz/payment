@@ -2,6 +2,7 @@ package nfse
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"strconv"
 	"time"
@@ -25,6 +26,10 @@ type Receipt struct {
 // with an unparsed body. internal/nfse/adn implements it.
 type Transmitter interface {
 	Transmit(ctx context.Context, companyID string, signedDPS []byte) (Receipt, error)
+	// Find returns the NFS-e the ADN issued for the DPS dpsID, or ErrNotFound
+	// when the ADN states that none exists. Any other failure is an error: "could
+	// not ask" must never read as "was not issued". The receipt carries the XML.
+	Find(ctx context.Context, companyID, dpsID string) (Receipt, error)
 }
 
 // Sequencer hands out DPS numbers (nDPS) for an emitter CNPJ + série. The
@@ -37,11 +42,19 @@ type Sequencer interface {
 }
 
 // reservationTTL bounds how long a pending Idempotency-Key reservation blocks
-// retries. It must exceed the worst-case Emit (the ADN client times out at
-// 30s); past it the holder is presumed crashed and a retry may take the key
-// over. A takeover that re-sends a DPS the ADN already accepted is rejected by
-// the ADN as a duplicate DPS, so it cannot issue a second NFS-e.
+// retries. It must exceed the worst-case Emit (emitTimeout + saveTimeout); past
+// it the holder is presumed gone and a retry may take the key over. A takeover
+// first asks the ADN whether the earlier DPS became an NFS-e, and otherwise
+// re-sends the same DPS number, so it cannot issue a second one.
 const reservationTTL = 2 * time.Minute
+
+// emitTimeout bounds an emission, detached from the caller's context: a client
+// that hangs up, or a router timeout, must not abandon a DPS mid-transmission.
+const emitTimeout = 90 * time.Second
+
+// saveTimeout bounds recording the ADN's answer, on its own budget so that a
+// slow ADN cannot cost us the record of an NFS-e it did issue.
+const saveTimeout = 10 * time.Second
 
 // Emitter is the NFS-e emission use-case. It orchestrates the custody ports
 // (CertStore for the public chain + metadata, FiscalSigner for the private-key
@@ -149,10 +162,13 @@ type EmitCommand struct {
 // returned as *BusinessError so the boundary can answer 422 while still
 // exposing the record via GET /{id}.
 func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emitTimeout)
+	defer cancel()
 	now := e.now().UTC()
 	id := e.newID()
 
 	var stale Emission
+	sent := false // the DPS may have reached the ADN
 	if cmd.IdempotencyKey != "" {
 		prior, reserved, rerr := e.store.Reserve(ctx, Emission{
 			ID:                id,
@@ -171,12 +187,14 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 			return prior, nil
 		}
 		stale = prior // non-zero only when a crashed reservation was taken over
-		// Free the key for a retry unless the ADN answered. Once it has
-		// (authorised or rejected), the reservation must stay even if Save
-		// fails: a retry would re-send a DPS the ADN already has.
+		// Free the key for a retry only while no DPS can have reached the ADN.
+		// After that the reservation stays, pinning the DPS number, whatever the
+		// failure: a timeout does not say whether the NFS-e was issued.
 		defer func() {
-			if err != nil && !adnAnswered(err) {
-				_ = e.store.Release(context.WithoutCancel(ctx), cmd.TenantID, cmd.IdempotencyKey, id)
+			if err != nil && !sent && stale.Number == "" {
+				ctx, cancel := saveContext(ctx)
+				defer cancel()
+				_ = e.store.Release(ctx, cmd.TenantID, cmd.IdempotencyKey, id)
 			}
 		}()
 	}
@@ -197,6 +215,20 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 	// Modelo B core invariant: the DPS emitter must be the certificate holder.
 	if custody.HashCNPJ(cmd.EmitterCNPJ) != meta.CNPJHash {
 		return Emission{}, ErrEmitterMismatch
+	}
+
+	// An earlier attempt left without an answer: ask before sending anything.
+	foreign := false // the stale number belongs to someone else's NFS-e
+	if stale.DPSID != "" {
+		found, ferr := e.adopt(ctx, cmd.CompanyID, stale, id, now)
+		switch {
+		case ferr == nil:
+			return found, nil
+		case errors.Is(ferr, errForeignDPS):
+			foreign = true
+		case !errors.Is(ferr, ErrNotFound):
+			return Emission{}, ferr
+		}
 	}
 
 	number := cmd.Number
@@ -247,9 +279,9 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 
 	if assign {
 		switch {
-		case stale.Number != "" && stale.Series == dps.Series && stale.EmitterCNPJ == dps.EmitterCNPJ:
-			// The crashed attempt may have reached the ADN: re-send the same
-			// DPS so the Sefin dedupes it instead of issuing a second NFS-e.
+		case !foreign && stale.Number != "" && stale.Series == dps.Series && stale.EmitterCNPJ == dps.EmitterCNPJ:
+			// Re-send the same number: if the earlier attempt is still being
+			// processed, the Sefin dedupes it instead of issuing a second NFS-e.
 			dps.Number = stale.Number
 		default:
 			n, serr := e.seq.NextDPSNumber(ctx, dps.EmitterCNPJ, dps.Series)
@@ -266,6 +298,7 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 			pending := base
 			pending.Status = StatusPending
 			pending.Number = dps.Number
+			pending.DPSID = dpsID(dps)
 			if serr := e.store.Save(ctx, pending); serr != nil {
 				return Emission{}, serr
 			}
@@ -284,9 +317,25 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 
 	base.DPSID = signed.ID
 
+	sent = true
 	receipt, err := e.tx.Transmit(ctx, cmd.CompanyID, signed.XML)
 	if err != nil {
 		if be, ok := AsBusinessError(err); ok {
+			if !foreign && stale.Number != "" && stale.Number == base.Number {
+				// Refused as a duplicate? The earlier attempt may have just
+				// finished. If we cannot tell, this is not a rejection yet.
+				prev := stale
+				if prev.DPSID == "" {
+					prev = base
+				}
+				found, ferr := e.adopt(ctx, cmd.CompanyID, prev, id, now)
+				if ferr == nil {
+					return found, nil
+				}
+				if !errors.Is(ferr, ErrNotFound) && !errors.Is(ferr, errForeignDPS) {
+					return Emission{}, ferr
+				}
+			}
 			rej := base
 			rej.Status = StatusRejected
 			if len(be.Items) > 0 {
@@ -295,40 +344,76 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 			}
 			// Persist the rejected record so GET /{id} can surface it, then
 			// still return the typed business error for the 422.
-			if serr := e.store.Save(ctx, rej); serr != nil {
-				return Emission{}, &adnAnsweredError{err: serr}
+			if serr := e.record(ctx, rej); serr != nil {
+				return Emission{}, serr
 			}
 			return rej, err
 		}
 		return Emission{}, err
 	}
 
-	ok := base
-	ok.Status = StatusAuthorized
-	ok.ChaveAcesso = receipt.ChaveAcesso
-	ok.NFSeNumber = receipt.NFSeNumber
-	ok.XML = receipt.XML
-	if serr := e.store.Save(ctx, ok); serr != nil {
-		return Emission{}, &adnAnsweredError{err: serr}
+	ok := authorized(base, receipt)
+	if serr := e.record(ctx, ok); serr != nil {
+		return Emission{}, serr
 	}
 	return ok, nil
 }
 
-// adnAnsweredError wraps a failure that happened after the ADN answered (the
-// result could not be persisted), so Emit keeps the reservation.
-type adnAnsweredError struct{ err error }
+func authorized(base Emission, r Receipt) Emission {
+	base.Status = StatusAuthorized
+	base.ChaveAcesso = r.ChaveAcesso
+	base.NFSeNumber = r.NFSeNumber
+	base.XML = r.XML
+	return base
+}
 
-func (a *adnAnsweredError) Error() string { return a.err.Error() }
-func (a *adnAnsweredError) Unwrap() error { return a.err }
+// saveContext is a fresh budget for writes that must survive ctx's end.
+func saveContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
+}
 
-// adnAnswered reports whether err means the ADN already answered the DPS: a
-// business rejection, or a persistence failure after an answer.
-func adnAnswered(err error) bool {
-	if _, ok := AsBusinessError(err); ok {
-		return true
+// record persists the ADN's answer.
+func (e *Emitter) record(ctx context.Context, em Emission) error {
+	ctx, cancel := saveContext(ctx)
+	defer cancel()
+	return e.store.Save(ctx, em)
+}
+
+// errForeignDPS means the ADN has an NFS-e under our DPS Id that is not ours:
+// another system emitted with the same CNPJ, série and number.
+var errForeignDPS = errors.New("nfse: DPS number already used by another document")
+
+// adopt records, under the reservation id, the NFS-e the ADN issued for the
+// earlier attempt prev. ErrNotFound means the ADN issued none.
+func (e *Emitter) adopt(ctx context.Context, companyID string, prev Emission, id string, now time.Time) (Emission, error) {
+	receipt, err := e.tx.Find(ctx, companyID, prev.DPSID)
+	if err != nil {
+		return Emission{}, err
 	}
-	var a *adnAnsweredError
-	return errors.As(err, &a)
+	if !sameDocument(receipt.XML, prev) {
+		return Emission{}, errForeignDPS
+	}
+	prev.ID = id
+	prev.CreatedAt = now
+	em := authorized(prev, receipt)
+	if err := e.record(ctx, em); err != nil {
+		return Emission{}, err
+	}
+	return em, nil
+}
+
+// sameDocument reports whether the NFS-e carries the value and the tomador of
+// the attempt em.
+func sameDocument(nfseXML []byte, em Emission) bool {
+	var doc struct {
+		Value string `xml:"infNFSe>DPS>infDPS>valores>vServPrest>vServ"`
+		CNPJ  string `xml:"infNFSe>DPS>infDPS>toma>CNPJ"`
+		CPF   string `xml:"infNFSe>DPS>infDPS>toma>CPF"`
+	}
+	if err := xml.Unmarshal(nfseXML, &doc); err != nil {
+		return false
+	}
+	return doc.Value == formatValor(em.ServiceValueCents) && doc.CNPJ+doc.CPF == em.TomadorDocument
 }
 
 // Status returns a stored emission by id, scoped to tenantID.

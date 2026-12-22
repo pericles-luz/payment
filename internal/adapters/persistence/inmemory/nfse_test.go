@@ -58,6 +58,10 @@ func TestNFSeReserveSemantics(t *testing.T) {
 	if _, err := s.FindNFSeEmission(ctx, "tA", "e1"); !errors.Is(err, shared.ErrNotFound) {
 		t.Fatalf("stale row survived: %v", err)
 	}
+	// The number survives the takeover: it may be an NFS-e already.
+	if e4, err := s.FindNFSeEmission(ctx, "tA", "e4"); err != nil || e4.Number != "42" || e4.Status != nfse.StatusPending {
+		t.Fatalf("takeover lost the DPS: %+v %v", e4, err)
+	}
 	// Finish e4 and replay.
 	done := nfsePending("e4", "tA", "k", nfseT0)
 	done.Status, done.ChaveAcesso, done.XML = nfse.StatusAuthorized, "chave", []byte("<NFSe/>")

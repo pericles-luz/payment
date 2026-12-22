@@ -162,7 +162,8 @@ func (r adnResponse) businessItems() []nfse.BusinessErrorItem {
 
 // Transmit POSTs the signed DPS to the ADN over mTLS and parses the response.
 // It satisfies nfse.Transmitter. Error mapping:
-//   - non-2xx with a JSON error envelope → *nfse.BusinessError
+//   - 4xx with a JSON error envelope → *nfse.BusinessError
+//   - 5xx → *nfse.TransportError: the Sefin failed, it did not refuse the DPS
 //   - 2xx with an "erros" array → *nfse.BusinessError (never a silent success)
 //   - 2xx that is not JSON (e.g. an HTML error page) → *nfse.TransportError
 //   - connection/TLS/read failure → *nfse.TransportError
@@ -214,6 +215,9 @@ func (c *Client) Transmit(ctx context.Context, companyID string, signedDPS []byt
 	}
 
 	items := parsed.businessItems()
+	if resp.StatusCode >= 500 {
+		return nfse.Receipt{}, &nfse.TransportError{Op: "status", Err: fmt.Errorf("ADN failed (status %d): %v", resp.StatusCode, items)}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nfse.Receipt{}, &nfse.BusinessError{HTTPStatus: resp.StatusCode, Items: normalizeErrors(items)}
 	}
@@ -237,6 +241,60 @@ func (c *Client) Transmit(ctx context.Context, companyID string, signedDPS []byt
 		NFSeNumber:  nfseNumberFromXML(nfseXML),
 		XML:         nfseXML,
 	}, nil
+}
+
+// Find looks up the NFS-e issued for a DPS Id: GET /dps/{id} gives the access
+// key and GET /nfse/{chaveAcesso} the document. Only a JSON 404 of the first is
+// nfse.ErrNotFound; everything else is a *nfse.TransportError.
+func (c *Client) Find(ctx context.Context, companyID, dpsID string) (nfse.Receipt, error) {
+	if !dpsIDRe.MatchString(dpsID) {
+		return nfse.Receipt{}, &nfse.TransportError{Op: "find_dps", Err: fmt.Errorf("malformed DPS id")}
+	}
+	httpClient := c.http
+	if httpClient.Transport == nil {
+		httpClient = c.mtlsTransport(ctx, companyID)
+	}
+	var dps adnResponse
+	status, err := getJSON(ctx, httpClient, c.baseURL+"/dps/"+dpsID, &dps)
+	if err != nil {
+		return nfse.Receipt{}, err
+	}
+	if status == http.StatusNotFound {
+		return nfse.Receipt{}, nfse.ErrNotFound
+	}
+	if status != http.StatusOK || !chaveRe.MatchString(dps.ChaveAcesso) {
+		return nfse.Receipt{}, &nfse.TransportError{Op: "find_dps", Err: fmt.Errorf("unexpected answer (status %d)", status)}
+	}
+	var doc adnResponse
+	status, err = getJSON(ctx, httpClient, c.baseURL+"/nfse/"+dps.ChaveAcesso, &doc)
+	if err != nil {
+		return nfse.Receipt{}, err
+	}
+	nfseXML, err := gunzipB64(doc.NFSeXMLGZipB64)
+	if status != http.StatusOK || err != nil || len(nfseXML) == 0 {
+		return nfse.Receipt{}, &nfse.TransportError{Op: "find_nfse", Err: fmt.Errorf("no document (status %d)", status)}
+	}
+	return nfse.Receipt{ChaveAcesso: dps.ChaveAcesso, NFSeNumber: nfseNumberFromXML(nfseXML), XML: nfseXML}, nil
+}
+
+func getJSON(ctx context.Context, hc *http.Client, url string, out any) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, &nfse.TransportError{Op: "build_request", Err: err}
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return 0, &nfse.TransportError{Op: "do", Err: err}
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "json") {
+		return 0, &nfse.TransportError{Op: "content_type", Err: fmt.Errorf("expected JSON, got %q (status %d)", ct, resp.StatusCode)}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(out); err != nil {
+		return 0, &nfse.TransportError{Op: "unmarshal", Err: err}
+	}
+	return resp.StatusCode, nil
 }
 
 // maxDANFSeBytes bounds the PDF read from the ADN.
@@ -288,6 +346,9 @@ func (c *Client) GetDANFSe(ctx context.Context, companyID, chaveAcesso string) (
 
 // chaveRe is the NFS-e access key: 50 digits.
 var chaveRe = regexp.MustCompile(`^[0-9]{50}$`)
+
+// dpsIDRe is TSIdDPS: "DPS" + 42 digits.
+var dpsIDRe = regexp.MustCompile(`^DPS[0-9]{42}$`)
 
 func gzipBytes(b []byte) ([]byte, error) {
 	var buf bytes.Buffer

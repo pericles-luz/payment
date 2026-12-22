@@ -42,6 +42,10 @@ func (f *httpFakeADN) Transmit(context.Context, string, []byte) (nfse.Receipt, e
 	return f.receipt, f.err
 }
 
+func (f *httpFakeADN) Find(context.Context, string, string) (nfse.Receipt, error) {
+	return nfse.Receipt{}, nfse.ErrNotFound
+}
+
 func (f *httpFakeADN) GetDANFSe(context.Context, string, string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

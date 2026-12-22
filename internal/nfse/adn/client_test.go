@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -384,5 +385,81 @@ func TestGetDANFSe(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTransmit5xxIsTransportError(t *testing.T) {
+	ts := startADN(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"erros":[{"codigo":"E999","descricao":"falha"}]}`))
+	})
+	c := newMTLSClient(t, ts, provisionSigner(t, "tenant-A"), "tenant-A")
+	_, err := c.Transmit(context.Background(), "tenant-A", []byte("<DPS/>"))
+	var te *nfse.TransportError
+	if _, business := nfse.AsBusinessError(err); business || !errors.As(err, &te) {
+		t.Fatalf("err = %v, want TransportError", err)
+	}
+}
+
+func TestFind(t *testing.T) {
+	const id = "DPS250750726841748300016800001000000000000001"
+	const chave = "25075072268417483000168000000000000126120000000001"
+	gz, err := gzipBytes([]byte(`<NFSe><infNFSe><nNFSe>12</nNFSe></infNFSe></NFSe>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := fmt.Sprintf(`{"idDps":%q,"chaveAcesso":%q}`, id, chave)
+	doc := fmt.Sprintf(`{"chaveAcesso":%q,"nfseXmlGZipB64":%q}`, chave, base64.StdEncoding.EncodeToString(gz))
+	cases := map[string]struct {
+		dpsStatus, nfseStatus int
+		dps, nfse, ctype      string
+		want                  string // "ok", "none" or "transport"
+	}{
+		"issued":            {200, 200, found, doc, "application/json", "ok"},
+		"not issued":        {404, 200, `{"erro":{"codigo":"E1"}}`, doc, "application/json", "none"},
+		"404 of a proxy":    {404, 200, `<html>`, doc, "text/html", "transport"},
+		"failure":           {500, 200, `{}`, doc, "application/json", "transport"},
+		"no key":            {200, 200, `{}`, doc, "application/json", "transport"},
+		"document missing":  {200, 404, found, `{}`, "application/json", "transport"},
+		"document no bytes": {200, 200, found, `{}`, "application/json", "transport"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ts := startADN(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.ctype)
+				switch {
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/dps/"+id):
+					w.WriteHeader(tc.dpsStatus)
+					_, _ = w.Write([]byte(tc.dps))
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/nfse/"+chave):
+					w.WriteHeader(tc.nfseStatus)
+					_, _ = w.Write([]byte(tc.nfse))
+				default:
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				}
+			})
+			c := newMTLSClient(t, ts, provisionSigner(t, "tenant-A"), "tenant-A")
+			got, err := c.Find(context.Background(), "tenant-A", id)
+			var te *nfse.TransportError
+			switch tc.want {
+			case "ok":
+				if err != nil || got.ChaveAcesso != chave || got.NFSeNumber != "12" {
+					t.Errorf("got %+v, %v", got, err)
+				}
+			case "none":
+				if !errors.Is(err, nfse.ErrNotFound) {
+					t.Errorf("err = %v, want ErrNotFound", err)
+				}
+			default:
+				if !errors.As(err, &te) {
+					t.Errorf("err = %v, want TransportError", err)
+				}
+			}
+		})
+	}
+	c := NewClient("https://unused.invalid", provisionSigner(t, "tenant-A"))
+	if _, err := c.Find(context.Background(), "tenant-A", "../x"); err == nil {
+		t.Error("malformed id accepted")
 	}
 }

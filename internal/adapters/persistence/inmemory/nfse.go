@@ -107,6 +107,7 @@ func (s *Store) ReserveNFSeEmission(_ context.Context, p nfse.Emission, staleBef
 			return nfse.Emission{}, false, nfse.ErrEmissionInFlight
 		}
 		delete(s.nfseEmissions, key(prior.TenantID, prior.ID))
+		p = nfse.TakeOver(prior, p)
 	}
 	s.nfseEmissions[key(p.TenantID, p.ID)] = p
 	if ok {
