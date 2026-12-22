@@ -209,6 +209,32 @@ func TestEmitResendKeepsTheCompetencia(t *testing.T) {
 	}
 }
 
+func TestEmitSeriesWithLeadingZeroIsTheSameSeries(t *testing.T) {
+	e, _, cmd, pinned := lostAnswer(t)
+	cmd.Series = "01"
+	em, err := e.Emit(context.Background(), cmd)
+	if err != nil || em.DPSID != pinned.DPSID || em.Series != "1" {
+		t.Errorf("retry = %+v, %v; want DPS %s", em, err, pinned.DPSID)
+	}
+}
+
+// A reservation written before the DPS Id was pinned, retried on another day.
+func TestEmitAdoptsForAnOldReservationWithoutDPSID(t *testing.T) {
+	e, tx, cmd, pinned := lostAnswer(t)
+	old := pinned
+	old.DPSID = ""
+	if err := e.store.Save(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Competencia = Competencia{Year: 2026, Month: 7}
+	tx.err = &BusinessError{HTTPStatus: 400, Items: []BusinessErrorItem{{Code: "E0014"}}}
+	tx.found = map[string]Receipt{pinned.DPSID: {ChaveAcesso: "first", XML: nfseXMLOf("150.00", "11144477735")}}
+	em, err := e.Emit(context.Background(), cmd)
+	if err != nil || em.ChaveAcesso != "first" {
+		t.Errorf("retry = %+v, %v; want the first NFS-e", em, err)
+	}
+}
+
 func TestEmitDuplicateNotYetFoundIsNotARejection(t *testing.T) {
 	e, tx, cmd, pinned := lostAnswer(t)
 	tx.err = &BusinessError{HTTPStatus: 400, Items: []BusinessErrorItem{{Code: "E0014"}}}

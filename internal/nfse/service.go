@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ia-dev-sindireceita/payment/internal/nfse/custody"
@@ -172,6 +173,10 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 	defer cancel()
 	now := e.now().UTC()
 	id := e.newID()
+	// "01" and "1" build the same DPS Id, so they must share one numbering.
+	if s := strings.TrimLeft(cmd.Series, "0"); s != "" {
+		cmd.Series = s
+	}
 
 	var stale Emission
 	sent := false // the DPS may have reached the ADN
@@ -234,11 +239,12 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 			foreign = true
 		case !errors.Is(ferr, ErrNotFound):
 			return Emission{}, ferr
-		default:
-			// The default competência is "today": a retry past midnight must
-			// still describe the DPS already sent.
-			cmd.Competencia = stale.Competencia
 		}
+	}
+	if stale.Competencia != (Competencia{}) && stale.Number != "" && !foreign {
+		// The default competência is "today": a retry past midnight must still
+		// describe the DPS already sent.
+		cmd.Competencia = stale.Competencia
 	}
 
 	number := cmd.Number
