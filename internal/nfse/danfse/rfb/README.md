@@ -15,6 +15,12 @@ WebAssembly dele ficaram de fora.
   Sem total no XML, sai traço, também no lugar de R$ 0,00.
 - O logotipo foi reduzido de 1920 para 640 px (cerca de 400 dpi no papel): o tamanho original
   custava 300 ms de compressão por PDF.
+- Texto livre: quebra de linha vira espaço (as palavras saíam coladas) e acento decomposto é
+  recomposto.
+- A última linha da descrição não é mais cortada por erro de arredondamento.
+- Cabeçalho: município emissor (`xLocEmi`), sem passar da borda e omitido no item 99.
+- `xOutInf` é lido de `infNFSe`, onde o XSD o coloca.
+- A chave perde só o prefixo "NFS", não a sequência no meio dela.
 - Funções sem uso foram removidas, para o `staticcheck` passar.
 - Leiaute 1.02: `finNFSe`, `indDest` e `dest` são lidos de `infDPS`, com o grupo `IBSCBS` do
   1.01 como alternativa.

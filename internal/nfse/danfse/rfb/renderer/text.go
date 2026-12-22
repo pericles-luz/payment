@@ -166,7 +166,7 @@ func (r *Renderer) desenharMultiplasLinhas(page *document.Page, x, topCM, width,
 	if rotulo != "" {
 		r.textTop(page, rotulo, x+recuo, topCM, labelSizePt, r.bold)
 	}
-	r.wrapText(page, valor, x+recuo, topCM+0.30, width-2*recuo, size, r.regular, int(math.Max(1, math.Floor(height/(size*1.2)))))
+	r.wrapText(page, valor, x+recuo, topCM+0.30, width-2*recuo, size, r.regular, int(math.Max(1, math.Floor(height/(size*1.2)+1e-9))))
 }
 
 // --- Auxiliares de ajuste / truncamento ---

@@ -69,13 +69,20 @@ func (p *ServicoApresentacaoDanfse) montarMarcaDagua(nota models.NFSe) presentat
 }
 
 func (p *ServicoApresentacaoDanfse) montarCabecalho(nota models.NFSe) presentation.DadosCabecalho {
+	municipio, uf := nota.InfNFSe.XLocEmi, nota.InfNFSe.DPS.InfDPS.XUFEmi
+	if municipio == "" || uf == "" {
+		municipio, uf = nota.InfNFSe.Emit.EnderNac.XMun, nota.InfNFSe.Emit.EnderNac.UF
+	}
+	if strings.HasPrefix(nota.InfNFSe.DPS.InfDPS.Serv.CServ.CTribNac, "99") {
+		municipio, uf = "", "" // NT 008, item 2.4.5: item 99 não exibe o município
+	}
 	return presentation.DadosCabecalho{
 		MarcaDagua:            nota.MarcaDagua,
 		ExibicaoDescServ:      nota.ExibicaoDescServ,
 		ExibicaoCompl:         nota.ExibicaoCompl,
 		ExibicaoLinhaTributos: nota.ExibicaoLinhaTributos,
-		Municipio:             nota.InfNFSe.Emit.EnderNac.XMun,
-		UF:                    nota.InfNFSe.Emit.EnderNac.UF,
+		Municipio:             municipio,
+		UF:                    uf,
 		AmbienteGerador:       presentation.MapearAmbienteGerador(nota.InfNFSe.AmbGer),
 		TipoAmbiente:          presentation.MapearTipoAmbiente(nota.InfNFSe.DPS.InfDPS.TpAmb),
 	}
@@ -90,7 +97,7 @@ func (p *ServicoApresentacaoDanfse) montarAcesso(nota models.NFSe) presentation.
 		finalidade = presentation.MapearFinalidadeNFSe(*fin)
 	}
 	return presentation.DadosAcesso{
-		ChaveAcesso:         presentation.TracoSeVazio(strings.ReplaceAll(nota.InfNFSe.Id, "NFS", "")),
+		ChaveAcesso:         presentation.TracoSeVazio(strings.TrimPrefix(nota.InfNFSe.Id, "NFS")),
 		CodigoQR:            nota.InfNFSe.Qrcode,
 		NumeroNFSe:          presentation.TracoSeVazio(nota.InfNFSe.NNFSe),
 		Competencia:         presentation.FormatarData(dps.DCompet),

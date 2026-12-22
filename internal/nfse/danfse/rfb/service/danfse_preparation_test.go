@@ -1106,8 +1106,8 @@ func TestServicoPreparacaoDanfse_DescricaoMultilineabaixo1300NaoTruncada(t *test
 	if strings.Contains(nota.ExibicaoDescServ, "...") {
 		t.Fatal("descricao multi-linha abaixo de 1300 nao deveria conter reticencias")
 	}
-	if nota.ExibicaoDescServ != desc {
-		t.Fatalf("ExibicaoDescServ deveria ser identico ao original, obteve: %q", nota.ExibicaoDescServ)
+	if nota.ExibicaoDescServ != strings.Join(strings.Fields(desc), " ") {
+		t.Fatalf("ExibicaoDescServ deveria ser o original sem quebras de linha, obteve: %q", nota.ExibicaoDescServ)
 	}
 }
 

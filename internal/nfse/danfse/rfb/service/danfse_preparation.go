@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/ia-dev-sindireceita/payment/internal/nfse/danfse/rfb/enums"
 	"github.com/ia-dev-sindireceita/payment/internal/nfse/danfse/rfb/models"
+	"github.com/ia-dev-sindireceita/payment/internal/nfse/danfse/rfb/presentation"
 	utils_strings "github.com/ia-dev-sindireceita/payment/internal/nfse/danfse/rfb/utilstr"
 	"log"
 	"net/url"
@@ -99,7 +100,7 @@ func (g *ServicoPreparacaoDanfse) Executar(ctx context.Context, xmlData []byte, 
 	// base is always the same official endpoint.
 	notaFiscal.InfNFSe.Qrcode = fmt.Sprintf("%s/ConsultaPublica/?tpc=1&chave=%s",
 		consultaPublicaBaseURL,
-		url.QueryEscape(strings.ReplaceAll(notaFiscal.InfNFSe.Id, "NFS", "")),
+		url.QueryEscape(strings.TrimPrefix(notaFiscal.InfNFSe.Id, "NFS")),
 	)
 
 	g.enriquecerMunicipios(&notaFiscal)
@@ -118,6 +119,11 @@ func (g *ServicoPreparacaoDanfse) enriquecerMunicipios(notaFiscal *models.NFSe) 
 	if nome, uf, encontrado := g.resolverMunicipio(notaFiscal.InfNFSe.Emit.EnderNac.CMun); encontrado {
 		notaFiscal.InfNFSe.Emit.EnderNac.XMun = nome
 		notaFiscal.InfNFSe.Emit.EnderNac.UF = uf
+	}
+
+	// Cabeçalho: município emissor (xLocEmi) com a UF do código dele.
+	if _, uf, encontrado := g.resolverMunicipio(notaFiscal.InfNFSe.DPS.InfDPS.CLocEmi); encontrado {
+		notaFiscal.InfNFSe.DPS.InfDPS.XUFEmi = uf
 	}
 
 	if toma := notaFiscal.InfNFSe.DPS.InfDPS.Toma; toma != nil && toma.End != nil && toma.End.EndNac != nil {
@@ -192,8 +198,8 @@ func (g *ServicoPreparacaoDanfse) calcularExclusoesReducoesBC(nota *models.NFSe)
 }
 
 func (g *ServicoPreparacaoDanfse) calcularLinhas(nota *models.NFSe) {
-	textoDescricaoServico := strings.TrimSpace(nota.InfNFSe.DPS.InfDPS.Serv.CServ.XDescServ)
-	textoBase := montarTextoCompl(nota)
+	textoDescricaoServico := presentation.LimparTexto(nota.InfNFSe.DPS.InfDPS.Serv.CServ.XDescServ)
+	textoBase := presentation.LimparTexto(montarTextoCompl(nota))
 	linhaTributos := montarLinhaTotaisTributos(nota)
 
 	var textoInformacoesComplementares string
@@ -244,6 +250,11 @@ func montarTextoCompl(nota *models.NFSe) string {
 	if inscImob == "" && nota.InfNFSe.DPS.InfDPS.IBSCBS != nil && nota.InfNFSe.DPS.InfDPS.IBSCBS.Imovel != nil {
 		inscImob = strings.TrimSpace(nota.InfNFSe.DPS.InfDPS.IBSCBS.Imovel.InscImobFisc)
 	}
+	// No XSD, xOutInf (preenchido pelo município) fica em infNFSe.
+	xOutInf := nota.InfNFSe.XOutInf
+	if xOutInf == "" {
+		xOutInf = nota.InfNFSe.DPS.InfDPS.Serv.InfoCompl.XOutInf
+	}
 	var itemPedParts []string
 	for _, item := range nota.InfNFSe.DPS.InfDPS.Serv.InfoCompl.GItemPed {
 		if v := strings.TrimSpace(item.XItemPed); v != "" {
@@ -257,7 +268,7 @@ func montarTextoCompl(nota *models.NFSe) string {
 		{{"Cod. Obra:", strings.TrimSpace(nota.InfNFSe.DPS.InfDPS.Serv.Obra.CObra)}, {"Insc. Imob.:", inscImob}},
 		{{"Cod. Evt.:", strings.TrimSpace(nota.InfNFSe.DPS.InfDPS.Serv.AtvEvento.IdAtvEvt)}},
 		{{"Doc. Tec.:", strings.TrimSpace(nota.InfNFSe.DPS.InfDPS.Serv.InfoCompl.IdDocTec)}},
-		{{"Núm. Ped.:", strings.TrimSpace(nota.InfNFSe.DPS.InfDPS.Serv.InfoCompl.XPed)}, {"Item Ped.:", strings.Join(itemPedParts, ", ")}, {"Inf. A. T. Mun.:", strings.TrimSpace(nota.InfNFSe.DPS.InfDPS.Serv.InfoCompl.XOutInf)}},
+		{{"Núm. Ped.:", strings.TrimSpace(nota.InfNFSe.DPS.InfDPS.Serv.InfoCompl.XPed)}, {"Item Ped.:", strings.Join(itemPedParts, ", ")}, {"Inf. A. T. Mun.:", strings.TrimSpace(xOutInf)}},
 	}
 	var partes []string
 	for _, grupo := range gruposCampos {

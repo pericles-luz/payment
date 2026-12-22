@@ -24,6 +24,7 @@ type InfNFSe struct {
 	AmbGer         string   `xml:"ambGer"`
 	CStat          string   `xml:"cStat"`
 	XLocEmi        string   `xml:"xLocEmi"`
+	XOutInf        string   `xml:"xOutInf"`
 	CLocIncid      string   `xml:"cLocIncid"`
 	XLocIncid      string   `xml:"xLocIncid"`
 	XUFIncid       string   `xml:"xUFIncid"`

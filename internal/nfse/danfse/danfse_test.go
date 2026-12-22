@@ -119,6 +119,27 @@ func TestRender(t *testing.T) {
 			not:  []string{"PIS - Débito Apuração Própria"},
 		},
 		{
+			name: "quebra de linha e acento decomposto",
+			repl: []string{"TESTE sem valor fiscal", "Itens:\n- Manutenc\u0327a\u0303o\n\n- Bar\u200bba"},
+			want: []string{"Itens: - Manutenção - Barba"},
+		},
+		{
+			name: "município longo, chave com NFS no meio, dados da prefeitura",
+			repl: []string{
+				"<xLocEmi>João Pessoa<", "<xLocEmi>São José do Vale do Rio Preto<",
+				"<cLocEmi>2507507<", "<cLocEmi>3305158<",
+				"000526120000000000", "00052612NFS0000000",
+				"<ambGer>", "<xOutInf>AVISO DA PREFEITURA</xOutInf><ambGer>",
+			},
+			want: []string{"Município: São José do Vale", " - RJ", "00052612NFS0000000", "Inf. A. T. Mun.: AVISO DA PREFEITURA"},
+		},
+		{
+			name: "item 99 não mostra o município no cabeçalho",
+			repl: []string{"<cTribNac>010501<", "<cTribNac>990101<"},
+			want: []string{"99.01.01"},
+			not:  []string{"Município: João"},
+		},
+		{
 			name: "texto escapado",
 			repl: []string{"CLIENTE DE TESTE", "JOSÉ &amp; FILHOS &lt;ME&gt;"},
 			want: []string{"JOSÉ & FILHOS <ME>"},
@@ -181,4 +202,14 @@ func TestRenderConcurrently(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+// Descriptions within the 1297 characters of the NT are printed to the end.
+func TestRenderKeepsTheEndOfTheDescription(t *testing.T) {
+	for n := 600; n <= 1280; n += 40 {
+		desc := strings.Repeat("LICENCA DE USO ", n/15) + "FIM"
+		if text := textOf(t, fixture(t, "TESTE sem valor fiscal - Licenciamento de uso do sistema", desc)); !strings.Contains(text, "FIM") {
+			t.Errorf("description of %d characters lost its end", len(desc))
+		}
+	}
 }

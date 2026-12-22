@@ -1107,7 +1107,7 @@ paths:
       summary: DANFSe (PDF)
       description: >-
         DANFSe v2.0 (NT 008) gerado a partir do XML autorizado.
-        `404` (`nfse_pdf_unavailable`) para emissão não autorizada.
+        `404` (`nfse_pdf_unavailable`) para emissão não autorizada ou sem XML guardado.
       parameters:
         - $ref: "#/components/parameters/PathId"
       responses:

@@ -240,7 +240,7 @@ func (d *DB) Store() Store {
 	return sqlite.NewStore(d.SQL)
 }
 
-// NFSeStore builds the NFS-e emission/numbering/DANFSe store (migration 0020).
+// NFSeStore builds the NFS-e emission/numbering store (migration 0020).
 func (d *DB) NFSeStore() ports.NFSeStore {
 	if d.Engine == EnginePostgres {
 		return postgres.NewStore(d.SQL)

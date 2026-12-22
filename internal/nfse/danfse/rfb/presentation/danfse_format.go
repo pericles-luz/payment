@@ -5,6 +5,8 @@ import (
 	"math"
 	"regexp"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // ---- Tabelas de mapeamento de apresentação ----
@@ -459,9 +461,19 @@ func FormatarCodigoIBGECEP(ibge, cep string) string {
 	return cep
 }
 
+// semLarguraZero remove caracteres invisíveis que a fonte do PDF mostraria como "?".
+var semLarguraZero = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\u2060", "", "\ufeff", "", "\ufe0f", "")
+
+// LimparTexto prepara um texto livre para a fonte do PDF: acento decomposto
+// (copiado do macOS) vira a letra acentuada, e quebra de linha vira espaço, porque
+// o desenho não a respeita e colaria as palavras.
+func LimparTexto(s string) string {
+	return strings.Join(strings.Fields(semLarguraZero.Replace(norm.NFC.String(s))), " ")
+}
+
 // TracoSeVazio returns "-" when the string is empty or whitespace, otherwise the string.
 func TracoSeVazio(s string) string {
-	s = strings.TrimSpace(s)
+	s = LimparTexto(s)
 	if s == "" {
 		return "-"
 	}
