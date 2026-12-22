@@ -77,8 +77,9 @@ type Store interface {
 	//   - key held by a pending reservation created at or after staleBefore:
 	//     returns ErrEmissionInFlight;
 	//   - key held by a pending reservation older than staleBefore (its holder
-	//     crashed mid-flight): takes it over, reserved=true, and returns the
-	//     stale record as prior so the caller can reuse its DPS number.
+	//     crashed or got no answer): takes it over, reserved=true, and returns
+	//     the stale record as prior. The new row is TakeOver(prior, p), so the
+	//     DPS number survives another crash.
 	//
 	// p.IdempotencyKey must not be empty.
 	Reserve(ctx context.Context, p Emission, staleBefore time.Time) (prior Emission, reserved bool, err error)
@@ -96,6 +97,18 @@ type Store interface {
 	// GetByIdempotencyKey returns a prior emission for (tenantID, key), or
 	// ErrNotFound. An empty key never matches.
 	GetByIdempotencyKey(ctx context.Context, tenantID, key string) (Emission, error)
+}
+
+// TakeOver is the reservation that replaces the stale prior with p. When prior
+// had a DPS number pinned, the row keeps describing that DPS: it may have
+// reached the ADN, and forgetting its number could issue a second NFS-e.
+func TakeOver(prior, p Emission) Emission {
+	if prior.Number == "" {
+		return p
+	}
+	prior.ID = p.ID
+	prior.CreatedAt = p.CreatedAt
+	return prior
 }
 
 // MemoryStore is a tenant-scoped, in-memory Store. It mirrors the observable
@@ -158,7 +171,7 @@ func (m *MemoryStore) Reserve(_ context.Context, p Emission, staleBefore time.Ti
 				return Emission{}, false, ErrEmissionInFlight
 			}
 			delete(m.byID, id) // stale reservation: take it over
-			m.byID[p.ID] = p
+			m.byID[p.ID] = TakeOver(prior, p)
 			m.idem[k] = p.ID
 			return prior, true, nil
 		}

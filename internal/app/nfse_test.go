@@ -42,6 +42,10 @@ func (f *fakeADN) Transmit(_ context.Context, _ string, _ []byte) (nfse.Receipt,
 	return f.receipt, f.err
 }
 
+func (f *fakeADN) Find(context.Context, string, string) (nfse.Receipt, error) {
+	return nfse.Receipt{}, nfse.ErrNotFound
+}
+
 func (f *fakeADN) GetDANFSe(_ context.Context, _ string, chave string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -214,19 +218,22 @@ func TestNFSeEmitRejectionIsNotCounted(t *testing.T) {
 	}
 }
 
-func TestNFSeEmitTransportFailureReleasesKey(t *testing.T) {
+func TestNFSeEmitTransportFailureHoldsKey(t *testing.T) {
 	t.Parallel()
 	h := newNFSeHarness(t)
 	h.adn.err = &nfse.TransportError{Op: "do", Err: errors.New("timeout")}
 	if _, err := h.svc.Emit(context.Background(), h.input("k1")); err == nil {
 		t.Fatal("want transport error")
 	}
+	// The timeout does not say whether the NFS-e was issued: the key stays held.
 	h.adn.err = nil
-	em, err := h.svc.Emit(context.Background(), h.input("k1"))
-	if err != nil || em.Status != nfse.StatusAuthorized {
-		t.Fatalf("retry = %+v, %v", em, err)
+	if _, err := h.svc.Emit(context.Background(), h.input("k1")); !errors.Is(err, nfse.ErrEmissionInFlight) {
+		t.Fatalf("retry = %v, want ErrEmissionInFlight", err)
 	}
-	if refs := h.ledger(t); len(refs) != 1 {
+	if h.adn.calls != 1 {
+		t.Errorf("transmitted %d times", h.adn.calls)
+	}
+	if refs := h.ledger(t); len(refs) != 0 {
 		t.Errorf("ledger = %v", refs)
 	}
 }

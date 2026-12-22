@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ia-dev-sindireceita/payment/internal/nfse"
 	"github.com/ia-dev-sindireceita/payment/internal/platform/config"
 )
 
@@ -84,4 +85,22 @@ func TestVaultHTTPClientCA(t *testing.T) {
 		t.Fatalf("self-signed server not trusted: %v", err)
 	}
 	_ = resp.Body.Close()
+}
+
+func TestNFSeLayout(t *testing.T) {
+	for name, tc := range map[string]struct {
+		c    config.NFSeConfig
+		want nfse.Layout
+		bad  bool
+	}{
+		"restrita":    {config.NFSeConfig{}, nfse.Layout102, false},
+		"produção":    {config.NFSeConfig{Producao: true}, nfse.Layout101, false},
+		"produção v2": {config.NFSeConfig{Producao: true, Layout: "1.02"}, nfse.Layout102, false},
+		"inválido":    {config.NFSeConfig{Layout: "2"}, "", true},
+	} {
+		got, err := nfseLayout(tc.c)
+		if got != tc.want || (err != nil) != tc.bad {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
 }

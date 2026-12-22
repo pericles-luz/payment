@@ -152,6 +152,10 @@ A resposta traz serial e validade. A importação aparece na auditoria como `nfs
    - `PAYMENT_NFSE_ADN_URL` → a URL de produção da Sefin Nacional;
    - `PAYMENT_NFSE_DANFSE_URL` → a do ADN de produção;
    - `PAYMENT_NFSE_PRODUCAO=true`.
+4. **Leiaute.** Cada endereço da Sefin aceita só uma versão da DPS. Sem `PAYMENT_NFSE_LEIAUTE`, o
+   payment usa 1.02 em produção restrita e 1.01 em produção (`https://sefin.nfse.gov.br/SefinNacional`).
+   Nos endereços `/v2` de produção, defina `PAYMENT_NFSE_LEIAUTE=1.02`. Versão errada volta como
+   rejeição `E1235` no atributo `versao`.
 
 ## Rollback
 

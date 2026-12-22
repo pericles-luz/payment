@@ -39,6 +39,9 @@ func (r repo) SaveNFSeEmission(ctx context.Context, e nfse.Emission) error {
 		`INSERT INTO nfse_emissions (`+nfseEmissionColumns+`, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
+		    emitter_cnpj = excluded.emitter_cnpj, competencia_year = excluded.competencia_year,
+		    competencia_month = excluded.competencia_month, competencia_day = excluded.competencia_day,
+		    service_value_cents = excluded.service_value_cents,
 		    series = excluded.series, number = excluded.number,
 		    tomador_doc = excluded.tomador_doc, tomador_nome = excluded.tomador_nome,
 		    status = excluded.status, chave_acesso = excluded.chave_acesso,
@@ -150,6 +153,7 @@ func (s *Store) ReserveNFSeEmission(ctx context.Context, p nfse.Emission, staleB
 		`DELETE FROM nfse_emissions WHERE id = ? AND status = 'pending'`, prior.ID); err != nil {
 		return nfse.Emission{}, false, fmt.Errorf("take over nfse reservation: %w", err)
 	}
+	p = nfse.TakeOver(prior, p)
 	if ok, err = insert(); err != nil {
 		return nfse.Emission{}, false, err
 	}
