@@ -44,7 +44,6 @@ type Store struct {
 
 	nfseEmissions map[string]nfse.Emission // keyed by tenantID+"\x00"+id (mirrors nfse_emissions)
 	nfseSeq       map[string]int64         // keyed by cnpj+"\x00"+series (mirrors nfse_dps_sequences)
-	nfseDANFSe    map[string][]byte        // keyed like nfseEmissions (danfse_pdf column)
 	nfseCerts     *custody.MemoryCertStore // mirrors nfse_a1_certs
 }
 
@@ -61,7 +60,6 @@ func NewStore() *Store {
 
 		nfseEmissions: make(map[string]nfse.Emission),
 		nfseSeq:       make(map[string]int64),
-		nfseDANFSe:    make(map[string][]byte),
 		nfseCerts:     custody.NewMemoryCertStore(),
 	}
 }

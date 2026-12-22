@@ -123,7 +123,6 @@ func (s *Store) ReleaseNFSeEmission(_ context.Context, tenantID, idemKey, id str
 	k := key(tenantID, id)
 	if e, ok := s.nfseEmissions[k]; ok && e.IdempotencyKey == idemKey && e.Status == nfse.StatusPending {
 		delete(s.nfseEmissions, k)
-		delete(s.nfseDANFSe, k)
 	}
 	return nil
 }
@@ -135,27 +134,4 @@ func (s *Store) NextDPSNumber(_ context.Context, emitterCNPJ, series string) (in
 	k := key(emitterCNPJ, series)
 	s.nfseSeq[k]++
 	return s.nfseSeq[k], nil
-}
-
-// SaveNFSeDANFSe caches the PDF of a tenant-owned emission.
-func (s *Store) SaveNFSeDANFSe(_ context.Context, tenantID, id string, pdf []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	k := key(tenantID, id)
-	if _, ok := s.nfseEmissions[k]; !ok {
-		return shared.ErrNotFound
-	}
-	s.nfseDANFSe[k] = append([]byte(nil), pdf...)
-	return nil
-}
-
-// FindNFSeDANFSe returns the cached PDF or shared.ErrNotFound.
-func (s *Store) FindNFSeDANFSe(_ context.Context, tenantID, id string) ([]byte, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	pdf, ok := s.nfseDANFSe[key(tenantID, id)]
-	if !ok || len(pdf) == 0 {
-		return nil, shared.ErrNotFound
-	}
-	return pdf, nil
 }

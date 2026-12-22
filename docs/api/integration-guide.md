@@ -486,7 +486,7 @@ Idempotency-Key: fatura:2026-0010
 |---|---|
 | `GET /v1/nfse/{id}` | A emissão (inclusive rejeitada, com `rejeicao_codigo`/`rejeicao_mensagem`). |
 | `GET /v1/nfse/{id}/xml` | O XML autorizado devolvido pelo ADN. |
-| `GET /v1/nfse/{id}/pdf` | O DANFSe oficial (baixado do ADN na primeira vez e guardado). |
+| `GET /v1/nfse/{id}/pdf` | O DANFSe v2.0 (NT 008), gerado pelo payment a partir do XML autorizado. `404` (`nfse_pdf_unavailable`) se a nota não foi autorizada. |
 
 ### 13.4 Erros
 

@@ -13,6 +13,7 @@ import (
 	"github.com/ia-dev-sindireceita/payment/internal/nfse"
 	"github.com/ia-dev-sindireceita/payment/internal/nfse/a1import"
 	"github.com/ia-dev-sindireceita/payment/internal/nfse/custody"
+	"github.com/ia-dev-sindireceita/payment/internal/nfse/danfse"
 	"github.com/ia-dev-sindireceita/payment/internal/ports"
 )
 
@@ -24,13 +25,6 @@ const NFSeEmitEndpoint = "nfse.emit"
 
 // DefaultNFSeSeries is the DPS série used when the client informs none.
 const DefaultNFSeSeries = "1"
-
-// NFSeTransport is the ADN adapter: it transmits the DPS and downloads the
-// DANFSe (internal/nfse/adn implements it).
-type NFSeTransport interface {
-	nfse.Transmitter
-	GetDANFSe(ctx context.Context, companyID, chaveAcesso string) ([]byte, error)
-}
 
 // NFSeCertImporter imports an A1 (PKCS#12) certificate into custody
 // (internal/nfse/a1import implements it).
@@ -44,7 +38,7 @@ type NFSeDeps struct {
 	Store    ports.NFSeStore
 	Certs    custody.CertStore
 	Signer   custody.FiscalSigner
-	ADN      NFSeTransport
+	ADN      nfse.Transmitter
 	Importer NFSeCertImporter
 	// Environment is the ADN tpAmb; zero means homologação (produção restrita).
 	Environment nfse.Environment
@@ -166,34 +160,18 @@ func (s *NFSeService) Get(ctx context.Context, tenantID, id string) (nfse.Emissi
 	return s.nd.Store.FindNFSeEmission(ctx, tenantID, id)
 }
 
-// DANFSe returns the official PDF of an authorised emission: from the local
-// cache, else downloaded from the ADN and cached. nfse.ErrDANFSeUnavailable
-// when the emission is not authorised or the ADN has no PDF for it.
+// DANFSe renders the PDF of an authorised emission from its stored XML (the
+// government retired the API that served it, NT 008).
+// nfse.ErrDANFSeUnavailable when there is no authorised XML to render.
 func (s *NFSeService) DANFSe(ctx context.Context, tenantID, id string) ([]byte, error) {
 	em, err := s.Get(ctx, tenantID, id)
 	if err != nil {
 		return nil, err
 	}
-	if em.Status != nfse.StatusAuthorized || em.ChaveAcesso == "" {
+	if em.Status != nfse.StatusAuthorized || len(em.XML) == 0 {
 		return nil, nfse.ErrDANFSeUnavailable
 	}
-	pdf, err := s.nd.Store.FindNFSeDANFSe(ctx, tenantID, id)
-	if err == nil {
-		return pdf, nil
-	}
-	if !errors.Is(err, shared.ErrNotFound) {
-		return nil, err
-	}
-	pdf, err = s.nd.ADN.GetDANFSe(ctx, custody.CompanyIDFor(tenantID, em.EmitterCNPJ), em.ChaveAcesso)
-	if err != nil {
-		return nil, err
-	}
-	if cerr := s.nd.Store.SaveNFSeDANFSe(ctx, tenantID, id, pdf); cerr != nil {
-		// The PDF is served anyway; the next request downloads it again.
-		slog.WarnContext(ctx, "nfse.danfse_cache_failed", slog.String("tenant_id", tenantID),
-			slog.String("emission_id", id), slog.String("error", cerr.Error()))
-	}
-	return pdf, nil
+	return danfse.Render(ctx, em.XML)
 }
 
 // ImportCertificate custodies the tenant's A1 certificate for cnpj and

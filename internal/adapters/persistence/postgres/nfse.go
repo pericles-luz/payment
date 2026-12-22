@@ -30,8 +30,8 @@ const nfseEmissionColumns = `id, tenant_id, idempotency_key, emitter_cnpj, compe
 	service_value_cents, series, number, tomador_doc, tomador_nome, status, chave_acesso, nfse_number,
 	dps_id, rejection_code, rejection_message, nfse_xml, created_at`
 
-// SaveNFSeEmission upserts an emission keyed by id. The DANFSe cache column is
-// never touched here. A clash on the (tenant, idempotency key) index with a
+// SaveNFSeEmission upserts an emission keyed by id. The danfse_pdf column
+// is unused since the PDF is rendered from the XML. A clash on the (tenant, idempotency key) index with a
 // different id is shared.ErrConflict.
 func (r repo) SaveNFSeEmission(ctx context.Context, e nfse.Emission) error {
 	now := time.Now().UTC().Format(tsLayout)
@@ -183,33 +183,6 @@ func (s *Store) NextDPSNumber(ctx context.Context, emitterCNPJ, series string) (
 		return 0, fmt.Errorf("next dps number: %w", err)
 	}
 	return n, nil
-}
-
-// SaveNFSeDANFSe caches the PDF on a tenant-owned emission.
-func (s *Store) SaveNFSeDANFSe(ctx context.Context, tenantID, id string, pdf []byte) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE nfse_emissions SET danfse_pdf = $1 WHERE tenant_id = $2 AND id = $3`, pdf, tenantID, id)
-	if err != nil {
-		return fmt.Errorf("save danfse: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return shared.ErrNotFound
-	}
-	return nil
-}
-
-// FindNFSeDANFSe returns the cached PDF or shared.ErrNotFound.
-func (s *Store) FindNFSeDANFSe(ctx context.Context, tenantID, id string) ([]byte, error) {
-	var pdf []byte
-	err := s.db.QueryRowContext(ctx,
-		`SELECT danfse_pdf FROM nfse_emissions WHERE tenant_id = $1 AND id = $2`, tenantID, id).Scan(&pdf)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(pdf) == 0) {
-		return nil, shared.ErrNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("find danfse: %w", err)
-	}
-	return pdf, nil
 }
 
 // NFSeCertStore is the durable custody.CertStore: the public chain and the

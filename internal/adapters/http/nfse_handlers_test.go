@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -32,8 +33,6 @@ type httpFakeADN struct {
 	mu      sync.Mutex
 	receipt nfse.Receipt
 	err     error
-	pdf     []byte
-	pdfErr  error
 }
 
 func (f *httpFakeADN) Transmit(context.Context, string, []byte) (nfse.Receipt, error) {
@@ -44,12 +43,6 @@ func (f *httpFakeADN) Transmit(context.Context, string, []byte) (nfse.Receipt, e
 
 func (f *httpFakeADN) Find(context.Context, string, string) (nfse.Receipt, error) {
 	return nfse.Receipt{}, nfse.ErrNotFound
-}
-
-func (f *httpFakeADN) GetDANFSe(context.Context, string, string) ([]byte, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.pdf, f.pdfErr
 }
 
 type httpFakeImporter struct {
@@ -106,7 +99,11 @@ func newNFSeFixture(t *testing.T, enabled bool) *nfseFixture {
 	if err := store.NFSeCerts().PutA1(context.Background(), companyID, chain, meta); err != nil {
 		t.Fatalf("put a1: %v", err)
 	}
-	fa := &httpFakeADN{receipt: nfse.Receipt{ChaveAcesso: nfseChave, NFSeNumber: "17", XML: []byte("<NFSe>ok</NFSe>")}, pdf: []byte("%PDF-1.7")}
+	xml, err := os.ReadFile("../../nfse/danfse/testdata/nfse-1.02.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fa := &httpFakeADN{receipt: nfse.Receipt{ChaveAcesso: nfseChave, NFSeNumber: "17", XML: xml}}
 	imp := &httpFakeImporter{meta: custody.A1Meta{Serial: "abc", Subject: "LHMOST", NotAfter: time.Now().Add(48 * time.Hour)}}
 	auth := httpadapter.NewStaticTokenAuth(map[string]string{tenantToken: tn.ID()}, []string{adminToken}, nil)
 	cfg := httpadapter.Config{Admin: admin, TenantAuth: auth, AdminAuth: auth, WebhookAuth: auth}
@@ -192,12 +189,12 @@ func TestNFSeEmitAndReadOverHTTP(t *testing.T) {
 		t.Fatalf("get = %d %s", rec.Code, rec.Body.String())
 	}
 	rec = do(t, f.handler, http.MethodGet, "/v1/nfse/"+id+"/xml", tenantToken, nil, nil)
-	if rec.Code != http.StatusOK || rec.Body.String() != "<NFSe>ok</NFSe>" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/xml") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<nNFSe>5</nNFSe>") || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/xml") {
 		t.Fatalf("xml = %d %q %s", rec.Code, rec.Body.String(), rec.Header().Get("Content-Type"))
 	}
 	rec = do(t, f.handler, http.MethodGet, "/v1/nfse/"+id+"/pdf", tenantToken, nil, nil)
-	if rec.Code != http.StatusOK || rec.Body.String() != "%PDF-1.7" || rec.Header().Get("Content-Type") != "application/pdf" {
-		t.Fatalf("pdf = %d %q", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "%PDF-") || rec.Header().Get("Content-Type") != "application/pdf" {
+		t.Fatalf("pdf = %d %.40q", rec.Code, rec.Body.String())
 	}
 	if rec := do(t, f.handler, http.MethodGet, "/v1/nfse/nfse_unknown", tenantToken, nil, nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown = %d", rec.Code)
@@ -274,11 +271,11 @@ func TestNFSeEmitADNFailures(t *testing.T) {
 	}
 
 	f.adn.err = nil
-	f.adn.pdfErr = &nfse.TransportError{Op: "do", Err: errors.New("timeout")}
+	f.adn.receipt.XML = []byte("<NFSe>unreadable</NFSe>")
 	rec = do(t, f.handler, http.MethodPost, "/v1/nfse", tenantToken, idem("ok"), nfseBody())
 	id, _ = decodeMap(t, rec)["id"].(string)
-	if rec := do(t, f.handler, http.MethodGet, "/v1/nfse/"+id+"/pdf", tenantToken, nil, nil); rec.Code != http.StatusBadGateway {
-		t.Fatalf("pdf transport = %d", rec.Code)
+	if rec := do(t, f.handler, http.MethodGet, "/v1/nfse/"+id+"/pdf", tenantToken, nil, nil); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("pdf of unreadable XML = %d", rec.Code)
 	}
 	if rec := do(t, f.handler, http.MethodGet, "/v1/nfse/nope/pdf", tenantToken, nil, nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("pdf unknown = %d", rec.Code)

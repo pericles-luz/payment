@@ -94,7 +94,6 @@ d.update({
   "PAYMENT_NFSE_VAULT_ROLE_ID": "<role_id>",
   "PAYMENT_NFSE_VAULT_SECRET_ID": "<secret_id>",
   "PAYMENT_NFSE_ADN_URL": "https://sefin.producaorestrita.nfse.gov.br/SefinNacional",
-  "PAYMENT_NFSE_DANFSE_URL": "https://adn.producaorestrita.nfse.gov.br",
   "PAYMENT_NFSE_PRODUCAO": "false",
 })
 json.dump(d, sys.stdout)' > /root/payment-prod.json
@@ -110,7 +109,7 @@ vault kv get -format=json payment/prod | python3 -c 'import sys,json;[print(k) f
 ```sh
 sudo systemctl restart payment-api
 journalctl -u payment-api -n 50 | grep -E 'NFS-e|nfse|vault-materialize'
-# esperado: "api: NFS-e enabled (tpAmb=2, adn=https://sefin.producaorestrita..., danfse=true)"
+# esperado: "api: NFS-e enabled (tpAmb=2, leiaute=1.02, adn=https://sefin.producaorestrita...)"
 ss -lnt | grep 8080
 ```
 
@@ -146,11 +145,11 @@ A resposta traz serial e validade. A importação aparece na auditoria como `nfs
 
 1. Emita uma nota de teste pelo catalogo ou pelo go-mei-das. Em produção restrita ela não tem
    valor fiscal.
-2. Confira `GET /v1/nfse/{id}/pdf`. Se a rota responder 404 `nfse_pdf_unavailable` com a nota
-   autorizada, o endpoint de DANFSe do ADN é outro: ajuste `PAYMENT_NFSE_DANFSE_URL`.
+2. Confira `GET /v1/nfse/{id}/pdf`. O payment gera o PDF do XML guardado, sem depender do ADN; em
+   produção restrita ele traz "NFS-e SEM VALIDADE JURÍDICA". `PAYMENT_NFSE_DANFSE_URL` não é mais
+   lida: se ainda estiver no KV, pode sair.
 3. Para produção, troque no KV e reinicie:
    - `PAYMENT_NFSE_ADN_URL` → a URL de produção da Sefin Nacional;
-   - `PAYMENT_NFSE_DANFSE_URL` → a do ADN de produção;
    - `PAYMENT_NFSE_PRODUCAO=true`.
 4. **Leiaute.** Cada endereço da Sefin aceita só uma versão da DPS. Sem `PAYMENT_NFSE_LEIAUTE`, o
    payment usa 1.02 em produção restrita e 1.01 em produção (`https://sefin.nfse.gov.br/SefinNacional`).

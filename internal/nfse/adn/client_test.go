@@ -331,63 +331,6 @@ func TestMTLSTransportPresentsCustodiedCert(t *testing.T) {
 	}
 }
 
-const testChave = "35260647064135000184550010000010011234567890123456"
-
-func TestGetDANFSe(t *testing.T) {
-	cases := []struct {
-		name    string
-		status  int
-		body    string
-		chave   string
-		noURL   bool
-		wantErr error
-		wantTE  bool
-	}{
-		{name: "ok", status: 200, body: "%PDF-1.7 fake", chave: testChave},
-		{name: "not found", status: 404, chave: testChave, wantErr: nfse.ErrDANFSeUnavailable},
-		{name: "server error", status: 500, chave: testChave, wantTE: true},
-		{name: "not a pdf", status: 200, body: "<html>erro</html>", chave: testChave, wantTE: true},
-		{name: "bad chave", chave: "123", wantErr: nfse.ErrDANFSeUnavailable},
-		{name: "no url", chave: testChave, noURL: true, wantErr: nfse.ErrDANFSeUnavailable},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var gotPath, gotAccept string
-			var gotCert bool
-			ts := startADN(t, func(w http.ResponseWriter, r *http.Request) {
-				gotPath, gotAccept = r.URL.Path, r.Header.Get("Accept")
-				gotCert = len(r.TLS.PeerCertificates) > 0
-				w.WriteHeader(tc.status)
-				_, _ = io.WriteString(w, tc.body)
-			})
-			signer := provisionSigner(t, "tenant-A")
-			c := newMTLSClient(t, ts, signer, "tenant-A")
-			if !tc.noURL {
-				WithDANFSeURL(ts.URL + "/")(c)
-			}
-			pdf, err := c.GetDANFSe(context.Background(), "tenant-A", tc.chave)
-			switch {
-			case tc.wantErr != nil:
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("err = %v, want %v", err, tc.wantErr)
-				}
-			case tc.wantTE:
-				var te *nfse.TransportError
-				if !errors.As(err, &te) {
-					t.Fatalf("err = %v, want TransportError", err)
-				}
-			default:
-				if err != nil || string(pdf) != tc.body {
-					t.Fatalf("pdf=%q err=%v", pdf, err)
-				}
-				if gotPath != "/danfse/"+testChave || gotAccept != "application/pdf" || !gotCert {
-					t.Errorf("path=%q accept=%q cert=%v", gotPath, gotAccept, gotCert)
-				}
-			}
-		})
-	}
-}
-
 func TestTransmitUnclearRefusalIsTransportError(t *testing.T) {
 	const items = `{"erros":[{"codigo":"E999","descricao":"falha"}]}`
 	for name, tc := range map[string]struct {

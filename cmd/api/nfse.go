@@ -46,11 +46,6 @@ func nfseDepsFromConfig(c config.NFSeConfig, db *persistence.DB) (*app.NFSeDeps,
 	if err := requireHTTPS("PAYMENT_NFSE_ADN_URL", c.ADNURL, false); err != nil {
 		return nil, err
 	}
-	if c.DANFSeURL != "" {
-		if err := requireHTTPS("PAYMENT_NFSE_DANFSE_URL", c.DANFSeURL, false); err != nil {
-			return nil, err
-		}
-	}
 	vaultHTTP, err := vaultHTTPClient(c.VaultCAFile)
 	if err != nil {
 		return nil, err
@@ -92,16 +87,12 @@ func nfseDepsFromConfig(c config.NFSeConfig, db *persistence.DB) (*app.NFSeDeps,
 	if err != nil {
 		return nil, err
 	}
-	var opts []adn.Option
-	if c.DANFSeURL != "" {
-		opts = append(opts, adn.WithDANFSeURL(c.DANFSeURL))
-	}
-	log.Printf("api: NFS-e enabled (tpAmb=%d, leiaute=%s, adn=%s, danfse=%t)", int(env), layout, c.ADNURL, c.DANFSeURL != "")
+	log.Printf("api: NFS-e enabled (tpAmb=%d, leiaute=%s, adn=%s)", int(env), layout, c.ADNURL)
 	return &app.NFSeDeps{
 		Store:       db.NFSeStore(),
 		Certs:       certs,
 		Signer:      signer,
-		ADN:         adn.NewClient(c.ADNURL, signer, opts...),
+		ADN:         adn.NewClient(c.ADNURL, signer),
 		Importer:    a1import.New(signer, certs),
 		Environment: env,
 		Layout:      layout,

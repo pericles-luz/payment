@@ -145,36 +145,6 @@ func TestNFSeNextDPSNumberIsAtomic(t *testing.T) {
 	}
 }
 
-func TestNFSeDANFSeCache(t *testing.T) {
-	s := newStore(t)
-	ctx := context.Background()
-	if err := s.SaveNFSeDANFSe(ctx, "tA", "e1", []byte("%PDF")); !errors.Is(err, shared.ErrNotFound) {
-		t.Fatalf("pdf for missing emission: %v", err)
-	}
-	if err := s.SaveNFSeEmission(ctx, nfsePending("e1", "tA", "k", nfseT0)); err != nil {
-		t.Fatalf("save: %v", err)
-	}
-	if _, err := s.FindNFSeDANFSe(ctx, "tA", "e1"); !errors.Is(err, shared.ErrNotFound) {
-		t.Fatalf("empty cache: %v", err)
-	}
-	if err := s.SaveNFSeDANFSe(ctx, "tA", "e1", []byte("%PDF-1")); err != nil {
-		t.Fatalf("cache: %v", err)
-	}
-	if pdf, err := s.FindNFSeDANFSe(ctx, "tA", "e1"); err != nil || string(pdf) != "%PDF-1" {
-		t.Fatalf("cached = %q %v", pdf, err)
-	}
-	if _, err := s.FindNFSeDANFSe(ctx, "tB", "e1"); !errors.Is(err, shared.ErrNotFound) {
-		t.Fatalf("cross-tenant pdf: %v", err)
-	}
-	// A later save of the emission keeps the cached PDF.
-	if err := s.SaveNFSeEmission(ctx, nfsePending("e1", "tA", "k", nfseT0)); err != nil {
-		t.Fatalf("resave: %v", err)
-	}
-	if pdf, _ := s.FindNFSeDANFSe(ctx, "tA", "e1"); string(pdf) != "%PDF-1" {
-		t.Fatalf("cache lost on save: %q", pdf)
-	}
-}
-
 func TestNFSeEmissionRollsBackWithLedger(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()

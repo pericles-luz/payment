@@ -1,8 +1,10 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -23,16 +25,12 @@ const (
 
 var nfseNow = time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 
-// fakeADN scripts the ADN: Transmit answers receipt/err, GetDANFSe pdf/pdfErr.
+// fakeADN scripts the ADN: Transmit answers receipt/err.
 type fakeADN struct {
-	mu        sync.Mutex
-	calls     int
-	pdfCalls  int
-	receipt   nfse.Receipt
-	err       error
-	pdf       []byte
-	pdfErr    error
-	lastChave string
+	mu      sync.Mutex
+	calls   int
+	receipt nfse.Receipt
+	err     error
 }
 
 func (f *fakeADN) Transmit(_ context.Context, _ string, _ []byte) (nfse.Receipt, error) {
@@ -44,14 +42,6 @@ func (f *fakeADN) Transmit(_ context.Context, _ string, _ []byte) (nfse.Receipt,
 
 func (f *fakeADN) Find(context.Context, string, string) (nfse.Receipt, error) {
 	return nfse.Receipt{}, nfse.ErrNotFound
-}
-
-func (f *fakeADN) GetDANFSe(_ context.Context, _ string, chave string) ([]byte, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.pdfCalls++
-	f.lastChave = chave
-	return f.pdf, f.pdfErr
 }
 
 type nfseHarness struct {
@@ -279,22 +269,21 @@ func TestNFSeGetIsTenantScoped(t *testing.T) {
 	}
 }
 
-func TestNFSeDANFSeIsFetchedOnceAndCached(t *testing.T) {
+func TestNFSeDANFSeIsRenderedFromTheStoredXML(t *testing.T) {
 	t.Parallel()
 	h := newNFSeHarness(t)
-	h.adn.pdf = []byte("%PDF-1.7 danfse")
+	xml, err := os.ReadFile("../nfse/danfse/testdata/nfse-1.02.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.adn.receipt.XML = xml
 	em, err := h.svc.Emit(context.Background(), h.input("k1"))
 	if err != nil {
 		t.Fatalf("emit: %v", err)
 	}
-	for i := 0; i < 2; i++ {
-		pdf, err := h.svc.DANFSe(context.Background(), h.tenant, em.ID)
-		if err != nil || string(pdf) != "%PDF-1.7 danfse" {
-			t.Fatalf("pdf = %q, %v", pdf, err)
-		}
-	}
-	if h.adn.pdfCalls != 1 || h.adn.lastChave != em.ChaveAcesso {
-		t.Errorf("ADN pdf calls = %d chave = %s", h.adn.pdfCalls, h.adn.lastChave)
+	pdf, err := h.svc.DANFSe(context.Background(), h.tenant, em.ID)
+	if err != nil || !bytes.HasPrefix(pdf, []byte("%PDF-")) {
+		t.Fatalf("pdf = %.20q, %v", pdf, err)
 	}
 }
 
@@ -307,11 +296,15 @@ func TestNFSeDANFSeUnavailable(t *testing.T) {
 		t.Errorf("rejected pdf: %v", err)
 	}
 	h.adn.err = nil
-	h.adn.pdfErr = &nfse.TransportError{Op: "do", Err: errors.New("down")}
-	ok, _ := h.svc.Emit(context.Background(), h.input("k2"))
-	var te *nfse.TransportError
-	if _, err := h.svc.DANFSe(context.Background(), h.tenant, ok.ID); !errors.As(err, &te) {
-		t.Errorf("transport pdf: %v", err)
+	h.adn.receipt.XML = nil
+	noXML, _ := h.svc.Emit(context.Background(), h.input("k2"))
+	if _, err := h.svc.DANFSe(context.Background(), h.tenant, noXML.ID); !errors.Is(err, nfse.ErrDANFSeUnavailable) {
+		t.Errorf("pdf without XML: %v", err)
+	}
+	h.adn.receipt.XML = []byte("<NFSe/>")
+	bad, _ := h.svc.Emit(context.Background(), h.input("k3"))
+	if pdf, err := h.svc.DANFSe(context.Background(), h.tenant, bad.ID); err == nil || pdf != nil {
+		t.Errorf("unreadable XML rendered: %d bytes", len(pdf))
 	}
 }
 

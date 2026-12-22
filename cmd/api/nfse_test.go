@@ -34,7 +34,6 @@ func TestNFSeDepsFailsClosedOnBadConfig(t *testing.T) {
 		{"no approle", func(c *config.NFSeConfig) { c.VaultSecretID = "" }, "ROLE_ID"},
 		{"no adn", func(c *config.NFSeConfig) { c.ADNURL = "" }, "PAYMENT_NFSE_ADN_URL"},
 		{"plaintext adn", func(c *config.NFSeConfig) { c.ADNURL = "http://sefin.example" }, "PAYMENT_NFSE_ADN_URL"},
-		{"plaintext danfse", func(c *config.NFSeConfig) { c.DANFSeURL = "http://adn.example" }, "PAYMENT_NFSE_DANFSE_URL"},
 		{"bad url", func(c *config.NFSeConfig) { c.ADNURL = "::" }, "not a valid URL"},
 	}
 	for _, tc := range cases {

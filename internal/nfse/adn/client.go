@@ -33,11 +33,10 @@ const defaultTimeout = 30 * time.Second
 // Client is the ADN REST transport. Construct it with NewClient; it is safe for
 // concurrent use.
 type Client struct {
-	baseURL   string
-	danfseURL string
-	signer    custody.FiscalSigner
-	http      *http.Client
-	timeout   time.Duration
+	baseURL string
+	signer  custody.FiscalSigner
+	http    *http.Client
+	timeout time.Duration
 }
 
 // Option configures a Client.
@@ -61,14 +60,6 @@ func WithTimeout(d time.Duration) Option {
 			cl.http.Timeout = d
 		}
 	}
-}
-
-// WithDANFSeURL sets the base URL of the ADN service that renders the DANFSe
-// (GET {base}/danfse/{chaveAcesso}), e.g.
-// "https://adn.producaorestrita.nfse.gov.br" in produção restrita. Without it
-// GetDANFSe reports nfse.ErrDANFSeUnavailable.
-func WithDANFSeURL(u string) Option {
-	return func(cl *Client) { cl.danfseURL = strings.TrimRight(u, "/") }
 }
 
 // NewClient builds an ADN client for baseURL (e.g. the homologation base
@@ -299,53 +290,6 @@ func getJSON(ctx context.Context, hc *http.Client, url string, out any) (int, er
 		return 0, &nfse.TransportError{Op: "unmarshal", Err: err}
 	}
 	return resp.StatusCode, nil
-}
-
-// maxDANFSeBytes bounds the PDF read from the ADN.
-const maxDANFSeBytes = 10 << 20
-
-// GetDANFSe downloads the official DANFSe (PDF) of an authorised NFS-e from the
-// ADN, authenticating with companyID's custodied certificate (mTLS). A 404 (or
-// no endpoint configured) is nfse.ErrDANFSeUnavailable; any other non-200, an
-// oversized body or a body that is not a PDF is a *nfse.TransportError.
-func (c *Client) GetDANFSe(ctx context.Context, companyID, chaveAcesso string) ([]byte, error) {
-	if c.danfseURL == "" {
-		return nil, nfse.ErrDANFSeUnavailable
-	}
-	if !chaveRe.MatchString(chaveAcesso) {
-		return nil, nfse.ErrDANFSeUnavailable
-	}
-	httpClient := c.http
-	if httpClient.Transport == nil {
-		httpClient = c.mtlsTransport(ctx, companyID)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.danfseURL+"/danfse/"+chaveAcesso, nil)
-	if err != nil {
-		return nil, &nfse.TransportError{Op: "build_request", Err: err}
-	}
-	req.Header.Set("Accept", "application/pdf")
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, &nfse.TransportError{Op: "do", Err: err}
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, nfse.ErrDANFSeUnavailable
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &nfse.TransportError{Op: "danfse_status", Err: fmt.Errorf("status %d", resp.StatusCode)}
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDANFSeBytes+1))
-	if err != nil {
-		return nil, &nfse.TransportError{Op: "read", Err: err}
-	}
-	if len(raw) > maxDANFSeBytes {
-		return nil, &nfse.TransportError{Op: "danfse_size", Err: fmt.Errorf("DANFSe larger than %d bytes", maxDANFSeBytes)}
-	}
-	if !bytes.HasPrefix(raw, []byte("%PDF-")) {
-		return nil, &nfse.TransportError{Op: "danfse_content", Err: fmt.Errorf("body is not a PDF (status %d)", resp.StatusCode)}
-	}
-	return raw, nil
 }
 
 // chaveRe is the NFS-e access key: 50 positions, all digits until layout 1.02,
