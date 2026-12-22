@@ -498,6 +498,7 @@ Os erros de NFS-e trazem `code` estável, além de `error`:
 | 409 | `nfse_in_flight` | Repetir com a mesma chave após `Retry-After`. |
 | 422 | `nfse_no_certificate`, `nfse_certificate_expired`, `nfse_certificate_cnpj_mismatch` | Enviar/renovar o A1 do CNPJ. |
 | 422 | `nfse_rejected` | Ler `emission.rejeicao_*` (código do ADN); corrigir e emitir com **outra** chave. |
+| 422 | `nfse_key_reused` | A tentativa anterior com esta chave ficou sem resposta, e esta traz outro valor, tomador, série ou município. Repita com os dados originais. |
 | 502 | `nfse_adn_unavailable` | Repetir com a **mesma** chave. Não dá para saber se a nota saiu: por 2 minutos a resposta é `409 nfse_in_flight`; depois, o gateway consulta o ADN e devolve a nota que já existir. Trocar a chave pode emitir duas. |
 | 503 | — | NFS-e não habilitada neste ambiente. |
 

@@ -388,17 +388,25 @@ func TestGetDANFSe(t *testing.T) {
 	}
 }
 
-func TestTransmit5xxIsTransportError(t *testing.T) {
-	ts := startADN(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"erros":[{"codigo":"E999","descricao":"falha"}]}`))
-	})
-	c := newMTLSClient(t, ts, provisionSigner(t, "tenant-A"), "tenant-A")
-	_, err := c.Transmit(context.Background(), "tenant-A", []byte("<DPS/>"))
-	var te *nfse.TransportError
-	if _, business := nfse.AsBusinessError(err); business || !errors.As(err, &te) {
-		t.Fatalf("err = %v, want TransportError", err)
+func TestTransmitUnclearRefusalIsTransportError(t *testing.T) {
+	const items = `{"erros":[{"codigo":"E999","descricao":"falha"}]}`
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+	}{"500": {500, items}, "408": {408, items}, "429": {429, items}, "400 of a gateway": {400, `{"message":"gateway"}`}} {
+		t.Run(name, func(t *testing.T) {
+			ts := startADN(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			c := newMTLSClient(t, ts, provisionSigner(t, "tenant-A"), "tenant-A")
+			_, err := c.Transmit(context.Background(), "tenant-A", []byte("<DPS/>"))
+			var te *nfse.TransportError
+			if _, business := nfse.AsBusinessError(err); business || !errors.As(err, &te) {
+				t.Fatalf("err = %v, want TransportError", err)
+			}
+		})
 	}
 }
 

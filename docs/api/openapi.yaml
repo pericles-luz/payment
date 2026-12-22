@@ -2472,7 +2472,7 @@ components:
         error: { type: string }
         code:
           type: string
-          examples: [nfse_invalid_cnpj, nfse_invalid_tomador, nfse_no_certificate, nfse_rejected, nfse_in_flight, nfse_adn_unavailable, nfse_cert_wrong_password]
+          examples: [nfse_invalid_cnpj, nfse_invalid_tomador, nfse_no_certificate, nfse_rejected, nfse_in_flight, nfse_key_reused, nfse_adn_unavailable, nfse_cert_wrong_password]
         emission: { $ref: "#/components/schemas/NFSeEmission" }
 
     EmitNFSeRequest:

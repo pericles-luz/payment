@@ -61,6 +61,9 @@ var (
 	// reservation for the same Idempotency-Key. The caller should retry after
 	// the first request finishes; a retry then replays its result.
 	ErrEmissionInFlight = errors.New("nfse: emission with this idempotency key is in flight")
+	// ErrKeyReused is returned when a retry changes the value, the tomador, the
+	// série or the municipality of an attempt whose outcome is still unknown.
+	ErrKeyReused = errors.New("nfse: idempotency key already used with different data")
 	// ErrEmptyIdempotencyKey is returned by Store.Reserve for an empty key.
 	ErrEmptyIdempotencyKey = errors.New("nfse: idempotency key required to reserve")
 )
@@ -82,6 +85,18 @@ type BusinessError struct {
 type BusinessErrorItem struct {
 	Code    string `json:"codigo"`
 	Message string `json:"descricao"`
+}
+
+// duplicateDPSCode is the Sefin's "an NFS-e already exists for this DPS".
+const duplicateDPSCode = "E0014"
+
+func (e *BusinessError) duplicate() bool {
+	for _, it := range e.Items {
+		if it.Code == duplicateDPSCode {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *BusinessError) Error() string {

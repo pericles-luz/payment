@@ -3,6 +3,7 @@ package nfse
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func lostAnswer(t *testing.T) (*Emitter, *fakeTransmitter, EmitCommand, Emission
 }
 
 func nfseXMLOf(value, cpf string) []byte {
-	return []byte(`<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse"><infNFSe><nNFSe>7</nNFSe><DPS><infDPS><toma><CPF>` + cpf +
+	return []byte(`<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse"><infNFSe><nNFSe>7</nNFSe><DPS><infDPS><verAplic>lmhost-payment</verAplic><dCompet>2026-06-01</dCompet><toma><CPF>` + cpf +
 		`</CPF></toma><valores><vServPrest><vServ>` + value + `</vServ></vServPrest></valores></infDPS></DPS></infNFSe></NFSe>`)
 }
 
@@ -175,6 +176,73 @@ func TestEmitTakesAnotherNumberWhenTheirsIsForeign(t *testing.T) {
 	em, err := e.Emit(context.Background(), cmd)
 	if err != nil || em.ChaveAcesso != "second" || em.Number != "2" {
 		t.Fatalf("retry = %+v, %v; want a new DPS number", em, err)
+	}
+}
+
+func TestEmitRefusesOtherDataWhileTheOutcomeIsUnknown(t *testing.T) {
+	for name, change := range map[string]func(*EmitCommand){
+		"value":        func(c *EmitCommand) { c.ServiceValueCents = 20000 },
+		"tomador":      func(c *EmitCommand) { c.Tomador = nil },
+		"series":       func(c *EmitCommand) { c.Series = "2" },
+		"municipality": func(c *EmitCommand) { c.EmitterMunicipalityCode = "3106200" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, tx, cmd, pinned := lostAnswer(t)
+			change(&cmd)
+			if _, err := e.Emit(context.Background(), cmd); !errors.Is(err, ErrKeyReused) {
+				t.Fatalf("Emit = %v, want ErrKeyReused", err)
+			}
+			held, err := e.store.GetByIdempotencyKey(context.Background(), cmd.TenantID, cmd.IdempotencyKey)
+			if err != nil || held.DPSID != pinned.DPSID || held.ServiceValueCents != pinned.ServiceValueCents || tx.calls != 1 {
+				t.Errorf("held = %+v, %v, calls %d", held, err, tx.calls)
+			}
+		})
+	}
+}
+
+func TestEmitResendKeepsTheCompetencia(t *testing.T) {
+	e, tx, cmd, _ := lostAnswer(t)
+	cmd.Competencia = Competencia{Year: 2026, Month: 7}
+	em, err := e.Emit(context.Background(), cmd)
+	if err != nil || em.Competencia.Month != 6 || !strings.Contains(string(tx.lastXML), "<dCompet>2026-06-01<") {
+		t.Errorf("resent = %+v, %v; want the first attempt's competência", em, err)
+	}
+}
+
+func TestEmitDuplicateNotYetFoundIsNotARejection(t *testing.T) {
+	e, tx, cmd, pinned := lostAnswer(t)
+	tx.err = &BusinessError{HTTPStatus: 400, Items: []BusinessErrorItem{{Code: "E0014"}}}
+	_, err := e.Emit(context.Background(), cmd)
+	var te *TransportError
+	if !errors.As(err, &te) {
+		t.Fatalf("Emit = %v, want TransportError", err)
+	}
+	if held, err := e.store.GetByIdempotencyKey(context.Background(), cmd.TenantID, cmd.IdempotencyKey); err != nil ||
+		held.Status != StatusPending || held.DPSID != pinned.DPSID {
+		t.Errorf("held = %+v, %v; want it pending", held, err)
+	}
+}
+
+func TestEmitUnreadableNFSeDoesNotIssueAnother(t *testing.T) {
+	for _, x := range []string{"<NFSe/>", "<NFSe><infNFSe>", ""} {
+		e, tx, cmd, pinned := lostAnswer(t)
+		tx.found = map[string]Receipt{pinned.DPSID: {ChaveAcesso: "first", XML: []byte(x)}}
+		if _, err := e.Emit(context.Background(), cmd); err == nil || tx.calls != 1 {
+			t.Errorf("%q: err %v, calls %d", x, err, tx.calls)
+		}
+	}
+}
+
+func TestSameDocument(t *testing.T) {
+	em := Emission{Competencia: Competencia{Year: 2026, Month: 6}, ServiceValueCents: 15000, TomadorDocument: "11144477735"}
+	ours := string(nfseXMLOf("150.00", "11144477735"))
+	if same, err := sameDocument([]byte(ours), em); !same || err != nil {
+		t.Fatalf("ours: %v, %v", same, err)
+	}
+	for _, change := range [][2]string{{"lmhost-payment", "EmissorWeb"}, {"2026-06-01", "2026-05-01"}, {"150.00", "151.00"}, {"11144477735", "52998224725"}} {
+		if same, err := sameDocument([]byte(strings.Replace(ours, change[0], change[1], 1)), em); same || err != nil {
+			t.Errorf("%s: %v, %v; want a foreign document", change[1], same, err)
+		}
 	}
 }
 

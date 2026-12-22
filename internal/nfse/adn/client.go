@@ -162,8 +162,9 @@ func (r adnResponse) businessItems() []nfse.BusinessErrorItem {
 
 // Transmit POSTs the signed DPS to the ADN over mTLS and parses the response.
 // It satisfies nfse.Transmitter. Error mapping:
-//   - 4xx with a JSON error envelope → *nfse.BusinessError
-//   - 5xx → *nfse.TransportError: the Sefin failed, it did not refuse the DPS
+//   - 4xx carrying the Sefin's error items → *nfse.BusinessError
+//   - any other non-2xx (5xx, 408, 429, an answer without items) →
+//     *nfse.TransportError: it does not say the DPS was refused
 //   - 2xx with an "erros" array → *nfse.BusinessError (never a silent success)
 //   - 2xx that is not JSON (e.g. an HTML error page) → *nfse.TransportError
 //   - connection/TLS/read failure → *nfse.TransportError
@@ -215,11 +216,13 @@ func (c *Client) Transmit(ctx context.Context, companyID string, signedDPS []byt
 	}
 
 	items := parsed.businessItems()
-	if resp.StatusCode >= 500 {
+	refused := resp.StatusCode >= 400 && resp.StatusCode < 500 && len(items) > 0 &&
+		resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests
+	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && !refused {
 		return nfse.Receipt{}, &nfse.TransportError{Op: "status", Err: fmt.Errorf("ADN failed (status %d): %v", resp.StatusCode, items)}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nfse.Receipt{}, &nfse.BusinessError{HTTPStatus: resp.StatusCode, Items: normalizeErrors(items)}
+		return nfse.Receipt{}, &nfse.BusinessError{HTTPStatus: resp.StatusCode, Items: items}
 	}
 	if len(items) > 0 {
 		return nfse.Receipt{}, &nfse.BusinessError{HTTPStatus: resp.StatusCode, Items: items}
@@ -394,13 +397,4 @@ func nfseNumberFromXML(x []byte) string {
 		return ""
 	}
 	return doc.Inf.Num
-}
-
-// normalizeErrors guarantees a non-empty item slice so a *BusinessError from a
-// bare non-2xx always carries at least the HTTP status as context.
-func normalizeErrors(items []nfse.BusinessErrorItem) []nfse.BusinessErrorItem {
-	if len(items) > 0 {
-		return items
-	}
-	return []nfse.BusinessErrorItem{{Code: "http", Message: "ADN returned a non-2xx status with no error detail"}}
 }

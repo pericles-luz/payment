@@ -234,6 +234,10 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 			foreign = true
 		case !errors.Is(ferr, ErrNotFound):
 			return Emission{}, ferr
+		default:
+			// The default competência is "today": a retry past midnight must
+			// still describe the DPS already sent.
+			cmd.Competencia = stale.Competencia
 		}
 	}
 
@@ -268,6 +272,20 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 		return Emission{}, err
 	}
 	dps.Layout = e.layout
+	if stale.DPSID != "" && !foreign {
+		// The ADN has no NFS-e for the earlier DPS yet, but it may still be
+		// processing it. Only the same document may be sent again: another one
+		// would hide the first and could end up as a second NFS-e.
+		again := *dps
+		again.Number = stale.Number
+		doc := ""
+		if dps.Tomador != nil {
+			doc = dps.Tomador.Document
+		}
+		if dpsID(&again) != stale.DPSID || dps.ServiceValueCents != stale.ServiceValueCents || doc != stale.TomadorDocument {
+			return Emission{}, ErrKeyReused
+		}
+	}
 
 	base := Emission{
 		ID:                id,
@@ -342,6 +360,10 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 				if !errors.Is(ferr, ErrNotFound) && !errors.Is(ferr, errForeignDPS) {
 					return Emission{}, ferr
 				}
+				if errors.Is(ferr, ErrNotFound) && be.duplicate() {
+					// "Already exists" and "not found" at once: the lookup lags.
+					return Emission{}, &TransportError{Op: "find_duplicate", Err: ferr}
+				}
 			}
 			rej := base
 			rej.Status = StatusRejected
@@ -397,7 +419,11 @@ func (e *Emitter) adopt(ctx context.Context, companyID string, prev Emission, id
 	if err != nil {
 		return Emission{}, err
 	}
-	if !sameDocument(receipt.XML, prev) {
+	same, err := sameDocument(receipt.XML, prev)
+	if err != nil {
+		return Emission{}, err
+	}
+	if !same {
 		return Emission{}, errForeignDPS
 	}
 	prev.ID = id
@@ -409,18 +435,27 @@ func (e *Emitter) adopt(ctx context.Context, companyID string, prev Emission, id
 	return em, nil
 }
 
-// sameDocument reports whether the NFS-e carries the value and the tomador of
-// the attempt em.
-func sameDocument(nfseXML []byte, em Emission) bool {
+// sameDocument reports whether the NFS-e came from the attempt em: same
+// software, competência, value and tomador. A document it cannot read is an
+// error, never "someone else's": that answer would issue another NFS-e.
+func sameDocument(nfseXML []byte, em Emission) (bool, error) {
 	var doc struct {
+		App   string `xml:"infNFSe>DPS>infDPS>verAplic"`
+		Date  string `xml:"infNFSe>DPS>infDPS>dCompet"`
 		Value string `xml:"infNFSe>DPS>infDPS>valores>vServPrest>vServ"`
 		CNPJ  string `xml:"infNFSe>DPS>infDPS>toma>CNPJ"`
 		CPF   string `xml:"infNFSe>DPS>infDPS>toma>CPF"`
 	}
 	if err := xml.Unmarshal(nfseXML, &doc); err != nil {
-		return false
+		return false, &TransportError{Op: "read_nfse", Err: err}
 	}
-	return doc.Value == formatValor(em.ServiceValueCents) && doc.CNPJ+doc.CPF == em.TomadorDocument
+	if doc.App == "" || doc.Date == "" || doc.Value == "" {
+		return false, &TransportError{Op: "read_nfse", Err: errors.New("the NFS-e does not carry its DPS")}
+	}
+	return doc.App == verAplic &&
+		doc.Date == em.Competencia.date().Format("2006-01-02") &&
+		doc.Value == formatValor(em.ServiceValueCents) &&
+		doc.CNPJ+doc.CPF == em.TomadorDocument, nil
 }
 
 // Status returns a stored emission by id, scoped to tenantID.

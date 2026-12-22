@@ -245,6 +245,7 @@ func writeNFSeError(w http.ResponseWriter, r *http.Request, em nfse.Emission, er
 		{nfse.ErrInvalidSimplesTaxRate, http.StatusBadRequest, "nfse_invalid_aliquota_simples"},
 		{nfse.ErrInvalidTomador, http.StatusBadRequest, "nfse_invalid_tomador"},
 		{nfse.ErrEmptyEmitter, http.StatusBadRequest, "nfse_invalid_cnpj"},
+		{nfse.ErrKeyReused, http.StatusUnprocessableEntity, "nfse_key_reused"},
 		{nfse.ErrNoCertificate, http.StatusUnprocessableEntity, "nfse_no_certificate"},
 		{nfse.ErrCertExpired, http.StatusUnprocessableEntity, "nfse_certificate_expired"},
 		{nfse.ErrEmitterMismatch, http.StatusUnprocessableEntity, "nfse_certificate_cnpj_mismatch"},
