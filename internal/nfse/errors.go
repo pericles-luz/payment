@@ -36,7 +36,7 @@ var (
 	// CPF/CNPJ, an empty or oversized name, or an oversized e-mail.
 	ErrInvalidTomador = errors.New("nfse: tomador must have a valid CPF/CNPJ and a name")
 	// ErrDANFSeUnavailable is returned when the DANFSe (PDF) cannot be
-	// obtained: no DANFSe endpoint configured, or the ADN has none for the key.
+	// rendered: the emission is not authorised or has no stored XML.
 	ErrDANFSeUnavailable = errors.New("nfse: DANFSe unavailable")
 	// ErrNoNumber is returned when the command carries no DPS number and the
 	// emitter has no sequencer to assign one.

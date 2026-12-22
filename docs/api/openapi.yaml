@@ -1104,10 +1104,10 @@ paths:
     get:
       operationId: getNFSePDF
       tags: [NFS-e]
-      summary: DANFSe (PDF oficial)
+      summary: DANFSe (PDF)
       description: >-
-        Baixado do ADN na primeira consulta e guardado; as seguintes saem do cache.
-        `404` (`nfse_pdf_unavailable`) para emissão não autorizada ou sem DANFSe no ADN.
+        DANFSe v2.0 (NT 008) gerado a partir do XML autorizado.
+        `404` (`nfse_pdf_unavailable`) para emissão não autorizada ou sem XML guardado.
       parameters:
         - $ref: "#/components/parameters/PathId"
       responses:
@@ -1118,11 +1118,6 @@ paths:
               schema: { type: string, format: binary }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "502":
-          description: Falha de transporte com o ADN.
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/NFSeError" }
         "503": { $ref: "#/components/responses/Unavailable" }
   /v1/nfse-certificates:
     put:

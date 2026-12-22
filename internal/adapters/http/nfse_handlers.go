@@ -24,7 +24,7 @@ import (
 // POST /v1/nfse                     emit (Idempotency-Key required)
 // GET  /v1/nfse/{id}                the emission (tenant-scoped)
 // GET  /v1/nfse/{id}/xml            the authorised NFS-e XML
-// GET  /v1/nfse/{id}/pdf            the DANFSe, fetched from the ADN and cached
+// GET  /v1/nfse/{id}/pdf            the DANFSe, rendered from the stored XML
 // PUT  /v1/nfse-certificates         custody the tenant's A1 for a CNPJ
 // GET  /v1/nfse-certificates/{cnpj}  certificate metadata
 //
@@ -319,15 +319,11 @@ func (s *Server) handleGetNFSePDF(w http.ResponseWriter, r *http.Request) {
 	}
 	pdf, err := s.nfse.DANFSe(r.Context(), tenantFromContext(r.Context()), chi.URLParam(r, "id"))
 	if err != nil {
-		var te *nfse.TransportError
-		switch {
-		case errors.Is(err, nfse.ErrDANFSeUnavailable):
+		if errors.Is(err, nfse.ErrDANFSeUnavailable) {
 			writeNFSeCoded(w, http.StatusNotFound, "nfse_pdf_unavailable", "DANFSe unavailable")
-		case errors.As(err, &te):
-			writeNFSeCoded(w, http.StatusBadGateway, "nfse_adn_unavailable", "adn transport error")
-		default:
-			writeDomainError(w, r, err)
+			return
 		}
+		writeDomainError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/pdf")

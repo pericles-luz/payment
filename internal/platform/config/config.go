@@ -194,9 +194,6 @@ type NFSeConfig struct {
 	// Layout is the DPS schema version ("1.01" or "1.02"). Empty follows the
 	// environment: 1.02 in produção restrita, 1.01 in production.
 	Layout string
-	// DANFSeURL is the ADN base serving GET /danfse/{chave}, e.g.
-	// https://adn.producaorestrita.nfse.gov.br. Empty disables the PDF route.
-	DANFSeURL string
 	// Producao switches tpAmb to 1 (produção). Defaults to homologação.
 	Producao bool
 }
@@ -298,7 +295,6 @@ func FromEnv() Config {
 			VaultAllowInsecure: getenvBool("PAYMENT_NFSE_VAULT_ALLOW_INSECURE", false),
 			ADNURL:             strings.TrimSpace(os.Getenv("PAYMENT_NFSE_ADN_URL")),
 			Layout:             strings.TrimSpace(os.Getenv("PAYMENT_NFSE_LEIAUTE")),
-			DANFSeURL:          strings.TrimSpace(os.Getenv("PAYMENT_NFSE_DANFSE_URL")),
 			Producao:           getenvBool("PAYMENT_NFSE_PRODUCAO", false),
 		},
 		C6: C6Config{

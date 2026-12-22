@@ -183,8 +183,8 @@ type NFSeEmissionRepository interface {
 }
 
 // NFSeStore is the non-transactional side of the NFS-e persistence: the
-// idempotency reservation (see nfse.Store.Reserve for the exact semantics), the
-// DPS numbering and the DANFSe cache. The concrete stores implement it next to
+// idempotency reservation (see nfse.Store.Reserve for the exact semantics) and
+// the DPS numbering. The concrete stores implement it next to
 // NFSeEmissionRepository.
 type NFSeStore interface {
 	NFSeEmissionRepository
@@ -200,10 +200,6 @@ type NFSeStore interface {
 	// NextDPSNumber atomically increments and returns the nDPS of
 	// (emitterCNPJ, series), starting at 1.
 	NextDPSNumber(ctx context.Context, emitterCNPJ, series string) (int64, error)
-	// SaveNFSeDANFSe caches the PDF of an emission (tenant-scoped).
-	SaveNFSeDANFSe(ctx context.Context, tenantID, id string, pdf []byte) error
-	// FindNFSeDANFSe returns the cached PDF, or shared.ErrNotFound.
-	FindNFSeDANFSe(ctx context.Context, tenantID, id string) ([]byte, error)
 }
 
 // Repository is the tenant-scoped persistence surface that can take part in a

@@ -52,7 +52,7 @@ chamam `POST /v1/nfse`. O go-mei-das deixa de emitir por conta própria.
    responde `404`.
 6. **Falha fechada na configuração.**
    - Com `PAYMENT_NFSE_ENABLED` desligado, as rotas respondem `503`.
-   - Com ela ligada e a configuração incompleta, ou com Vault, ADN ou DANFSe em `http://`, o
+   - Com ela ligada e a configuração incompleta, ou com Vault ou ADN em `http://`, o
      boot falha.
    - `PAYMENT_NFSE_PRODUCAO` começa falso, ou seja, `tpAmb=2`, produção restrita.
 7. **Auditoria.** Toda importação de A1 (rota da empresa ou `/admin`) grava
@@ -71,6 +71,8 @@ chamam `POST /v1/nfse`. O go-mei-das deixa de emitir por conta própria.
 - **Numeração.** Se um CNPJ já emitiu DPS por outro sistema (por exemplo, o emissor web
   nacional) na mesma série, o primeiro número do gateway pode colidir. Nesse caso, use outra
   série (`serie` na requisição).
-- **URL do DANFSe.** O endpoint `GET /danfse/{chave}` do ADN está configurado em
-  `PAYMENT_NFSE_DANFSE_URL` e precisa ser confirmado em produção restrita antes de ligar em
-  produção. Sem ele, só a rota `/pdf` fica indisponível; a emissão não é afetada.
+- **DANFSe (PDF).** O governo desligou a API que gerava o PDF em 03/08/2026 (NT 008), e cada
+  emissor passou a gerar o seu. O payment gera o DANFSe v2.0 do XML guardado, a cada pedido, com
+  o núcleo do gerador da Receita Federal (MIT), copiado e corrigido em
+  `internal/nfse/danfse/rfb` (veja o `README.md` de lá). A coluna `nfse_emissions.danfse_pdf`
+  ficou sem uso.
