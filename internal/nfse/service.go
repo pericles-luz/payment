@@ -66,6 +66,7 @@ type Emitter struct {
 	tx     Transmitter
 	store  Store
 	env    Environment
+	layout Layout
 	seq    Sequencer
 
 	now   func() time.Time
@@ -88,6 +89,11 @@ func WithIDGen(gen func() string) EmitterOption {
 // WithEnvironment overrides the ADN environment tag (defaults to homologação).
 func WithEnvironment(env Environment) EmitterOption {
 	return func(e *Emitter) { e.env = env }
+}
+
+// WithLayout sets the DPS schema version (defaults to Layout101).
+func WithLayout(l Layout) EmitterOption {
+	return func(e *Emitter) { e.layout = l }
 }
 
 // WithSequencer makes the emitter assign the DPS number when the command
@@ -261,6 +267,7 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 	if err != nil {
 		return Emission{}, err
 	}
+	dps.Layout = e.layout
 
 	base := Emission{
 		ID:                id,

@@ -25,6 +25,11 @@ chamam `POST /v1/nfse`. O go-mei-das deixa de emitir por conta própria.
    colidiria (DPS duplicada, rejeitada pela Sefin) ou exigiria coordenação entre sistemas.
    - O número é gravado na reserva (`pending`) **antes** da transmissão. Quem assume uma reserva
      órfã reenvia a mesma DPS, e a Sefin deduplica. Assim não sai uma segunda nota.
+   - **Emenda de 22/12/2026.** Depois do envio, nenhuma falha solta a reserva: um timeout não diz se
+     a nota saiu. A emissão também não é cancelada quando o cliente desiste. Quem assume a reserva
+     pergunta antes à Sefin (`GET /dps/{42 dígitos}`) e adota a nota que já existir; sem resposta
+     a essa pergunta, não envia nada. Se a nota achada tiver outro valor ou outro tomador, o número
+     é de outro sistema, e a emissão usa o próximo.
 3. **Contagem no razão, atômica com o registro.** A emissão autorizada e a entrada
    `billing_ledger` (`nfse.emit`) são gravadas na mesma `WithinTx`. Sem preço configurado, a
    entrada vale R$ 0, mas existe, e por isso a operação aparece no Consumo e nas Faturas.

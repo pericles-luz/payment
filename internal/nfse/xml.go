@@ -18,7 +18,6 @@ const (
 	algEnveloped   = "http://www.w3.org/2000/09/xmldsig#enveloped-signature"
 	algRSASHA256   = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 	algSHA256Digst = "http://www.w3.org/2001/04/xmlenc#sha256"
-	dpsVersao      = "1.01"
 )
 
 // SignFunc signs the SHA-256 digest of the SignedInfo and returns the raw
@@ -90,6 +89,10 @@ func marshalInfDPS(d *DPS) ([]byte, string) {
 	fmt.Fprintf(&b, `<nDPS>%s</nDPS>`, d.Number)
 	fmt.Fprintf(&b, `<dCompet>%s</dCompet>`, d.Competencia.date().Format("2006-01-02"))
 	b.WriteString(`<tpEmit>1</tpEmit>`) // 1 = the provider emits its own DPS
+	v102 := d.Layout == Layout102
+	if v102 {
+		b.WriteString(`<finNFSe>0</finNFSe>`) // 0 = regular NFS-e, the only value
+	}
 	fmt.Fprintf(&b, `<cLocEmi>%s</cLocEmi>`, d.EmitterMunicipalityCode)
 
 	fmt.Fprintf(&b, `<prest><CNPJ>%s</CNPJ><regTrib>`, d.EmitterCNPJ)
@@ -117,16 +120,27 @@ func marshalInfDPS(d *DPS) ([]byte, string) {
 		b.WriteString(`</toma>`)
 	}
 
+	if v102 {
+		b.WriteString(`<indDest>0</indDest>`) // 0 = the tomador is the recipient
+	}
 	b.WriteString(`<serv>`)
 	fmt.Fprintf(&b, `<locPrest><cLocPrestacao>%s</cLocPrestacao></locPrest>`, d.MunicipalityCode)
-	// TCCServ order: cTribNac, cTribMun?, xDescServ, cNBS?.
+	// TCCServ order: cTribNac, cTribMun?, xDescServ, cNBS?; in 1.02 cNBS comes
+	// before xDescServ.
+	nbs := ""
+	if d.NBSCode != "" {
+		nbs = `<cNBS>` + d.NBSCode + `</cNBS>`
+	}
 	fmt.Fprintf(&b, `<cServ><cTribNac>%s</cTribNac>`, d.ServiceCode)
 	if d.MunicipalServiceCode != "" {
 		fmt.Fprintf(&b, `<cTribMun>%s</cTribMun>`, d.MunicipalServiceCode)
 	}
+	if v102 {
+		b.WriteString(nbs)
+	}
 	fmt.Fprintf(&b, `<xDescServ>%s</xDescServ>`, xmlEscape(d.Description))
-	if d.NBSCode != "" {
-		fmt.Fprintf(&b, `<cNBS>%s</cNBS>`, d.NBSCode)
+	if !v102 {
+		b.WriteString(nbs)
 	}
 	b.WriteString(`</cServ>`)
 	b.WriteString(`</serv>`)
@@ -197,6 +211,10 @@ func Sign(d *DPS, sign SignFunc, leafDER []byte) (*SignedDPS, error) {
 	if sign == nil {
 		return nil, &TransportError{Op: "sign", Err: fmt.Errorf("nil sign func")}
 	}
+	layout := d.Layout
+	if layout == "" {
+		layout = Layout101
+	}
 	infDPS, id := marshalInfDPS(d)
 	infDigest := sha256.Sum256(infDPS)
 
@@ -212,7 +230,7 @@ func Sign(d *DPS, sign SignFunc, leafDER []byte) (*SignedDPS, error) {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?>`)
-	fmt.Fprintf(&b, `<DPS xmlns="%s" versao="%s">`, nsDPS, dpsVersao)
+	fmt.Fprintf(&b, `<DPS xmlns="%s" versao="%s">`, nsDPS, layout)
 	b.Write(infDPS)
 	fmt.Fprintf(&b, `<Signature xmlns="%s">`, nsDSig)
 	b.Write(signedInfo)

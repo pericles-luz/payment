@@ -48,6 +48,8 @@ type NFSeDeps struct {
 	Importer NFSeCertImporter
 	// Environment is the ADN tpAmb; zero means homologação (produção restrita).
 	Environment nfse.Environment
+	// Layout is the DPS schema version; empty means nfse.Layout101.
+	Layout nfse.Layout
 }
 
 // NFSeService emits NFS-e (padrão nacional) for the authenticated tenant. The
@@ -134,6 +136,7 @@ func (s *NFSeService) Emit(ctx context.Context, in EmitNFSeInput) (nfse.Emission
 	store := &billedNFSeStore{svc: s, tenantID: in.TenantID, accountID: in.AccountID, priceCents: price.PriceCents()}
 	emitter := nfse.NewEmitter(s.nd.Certs, s.nd.Signer, s.nd.ADN, store,
 		nfse.WithEnvironment(s.nd.Environment),
+		nfse.WithLayout(s.nd.Layout),
 		nfse.WithSequencer(s.nd.Store),
 		nfse.WithClock(s.clock.Now),
 	)

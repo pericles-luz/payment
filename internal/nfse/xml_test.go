@@ -125,3 +125,38 @@ func TestSignGuards(t *testing.T) {
 		t.Errorf("sign error not propagated: %v", err)
 	}
 }
+
+func TestLayout102(t *testing.T) {
+	d := mustDPS(t)
+	d.NBSCode = "111062000"
+	d.Layout = Layout102
+	inf, _ := marshalInfDPS(d)
+	got := string(inf)
+	for _, want := range []string{
+		`<tpEmit>1</tpEmit><finNFSe>0</finNFSe><cLocEmi>`,
+		`<indDest>0</indDest><serv>`,
+		`<cNBS>111062000</cNBS><xDescServ>`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("1.02 lacks %s in %s", want, got)
+		}
+	}
+	d.Layout = ""
+	old, _ := marshalInfDPS(d)
+	for _, bad := range []string{"finNFSe", "indDest"} {
+		if strings.Contains(string(old), bad) {
+			t.Errorf("1.01 carries %s", bad)
+		}
+	}
+	sign := func([]byte) ([]byte, error) { return []byte("s"), nil }
+	for layout, want := range map[Layout]string{"": `versao="1.01"`, Layout101: `versao="1.01"`, Layout102: `versao="1.02"`} {
+		d.Layout = layout
+		signed, err := Sign(d, sign, nil)
+		if err != nil || !strings.Contains(string(signed.XML), want) {
+			t.Errorf("layout %q: want %s (%v)", layout, want, err)
+		}
+	}
+	if _, err := ParseLayout("1.00"); err == nil {
+		t.Error("unknown layout accepted")
+	}
+}

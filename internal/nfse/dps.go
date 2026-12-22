@@ -1,6 +1,7 @@
 package nfse
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -83,6 +84,8 @@ type DPS struct {
 	// Environment is the ADN environment tag (tpAmb): 2 = homologação (this
 	// round), 1 = produção (GA only).
 	Environment Environment
+	// Layout is the schema version; empty means Layout101.
+	Layout Layout
 	// EmitterMunicipalityCode is the 7-digit IBGE code of the emitting
 	// establishment (cLocEmi); it also forms the DPS Id.
 	EmitterMunicipalityCode string
@@ -160,6 +163,28 @@ var (
 	tribMunRe     = regexp.MustCompile(`^[0-9]{3}$`)
 	nbsRe         = regexp.MustCompile(`^[0-9]{9}$`)
 )
+
+// Layout is the version of the DPS schema. The Sefin accepts exactly one per
+// endpoint.
+type Layout string
+
+const (
+	// Layout101 is what the current production endpoint validates; it is the
+	// zero value's meaning.
+	Layout101 Layout = "1.01"
+	// Layout102 is NT 009 v1.02: the only one accepted in produção restrita
+	// since 07/12/2026 and by the production /v2 endpoints.
+	Layout102 Layout = "1.02"
+)
+
+// ParseLayout validates a configured layout.
+func ParseLayout(s string) (Layout, error) {
+	switch l := Layout(s); l {
+	case Layout101, Layout102:
+		return l, nil
+	}
+	return "", fmt.Errorf("nfse: unknown DPS layout %q", s)
+}
 
 // Environment is the ADN tpAmb tag.
 type Environment int

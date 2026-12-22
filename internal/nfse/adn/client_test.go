@@ -404,7 +404,7 @@ func TestTransmit5xxIsTransportError(t *testing.T) {
 
 func TestFind(t *testing.T) {
 	const id = "DPS250750726841748300016800001000000000000001"
-	const chave = "25075072268417483000168000000000000126120000000001"
+	const chave = "250750722684174830001680000000000001261200900ECRS6"
 	gz, err := gzipBytes([]byte(`<NFSe><infNFSe><nNFSe>12</nNFSe></infNFSe></NFSe>`))
 	if err != nil {
 		t.Fatal(err)
@@ -429,7 +429,7 @@ func TestFind(t *testing.T) {
 			ts := startADN(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", tc.ctype)
 				switch {
-				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/dps/"+id):
+				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/dps/"+strings.TrimPrefix(id, "DPS")):
 					w.WriteHeader(tc.dpsStatus)
 					_, _ = w.Write([]byte(tc.dps))
 				case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/nfse/"+chave):

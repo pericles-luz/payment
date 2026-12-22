@@ -244,7 +244,8 @@ func (c *Client) Transmit(ctx context.Context, companyID string, signedDPS []byt
 }
 
 // Find looks up the NFS-e issued for a DPS Id: GET /dps/{id} gives the access
-// key and GET /nfse/{chaveAcesso} the document. Only a JSON 404 of the first is
+// key and GET /nfse/{chaveAcesso} the document. The path takes the 42 digits,
+// without the "DPS" prefix the Id has in the XML (E2400 otherwise). Only a JSON 404 of the first is
 // nfse.ErrNotFound; everything else is a *nfse.TransportError.
 func (c *Client) Find(ctx context.Context, companyID, dpsID string) (nfse.Receipt, error) {
 	if !dpsIDRe.MatchString(dpsID) {
@@ -255,7 +256,7 @@ func (c *Client) Find(ctx context.Context, companyID, dpsID string) (nfse.Receip
 		httpClient = c.mtlsTransport(ctx, companyID)
 	}
 	var dps adnResponse
-	status, err := getJSON(ctx, httpClient, c.baseURL+"/dps/"+dpsID, &dps)
+	status, err := getJSON(ctx, httpClient, c.baseURL+"/dps/"+strings.TrimPrefix(dpsID, "DPS"), &dps)
 	if err != nil {
 		return nfse.Receipt{}, err
 	}
@@ -344,8 +345,9 @@ func (c *Client) GetDANFSe(ctx context.Context, companyID, chaveAcesso string) (
 	return raw, nil
 }
 
-// chaveRe is the NFS-e access key: 50 digits.
-var chaveRe = regexp.MustCompile(`^[0-9]{50}$`)
+// chaveRe is the NFS-e access key: 50 positions, all digits until layout 1.02,
+// which allows letters in the CNPJ and in the random code (TSChaveNFSe).
+var chaveRe = regexp.MustCompile(`^[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]$`)
 
 // dpsIDRe is TSIdDPS: "DPS" + 42 digits.
 var dpsIDRe = regexp.MustCompile(`^DPS[0-9]{42}$`)

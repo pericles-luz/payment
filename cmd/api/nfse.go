@@ -88,11 +88,15 @@ func nfseDepsFromConfig(c config.NFSeConfig, db *persistence.DB) (*app.NFSeDeps,
 	if c.Producao {
 		env = nfse.EnvProducao
 	}
+	layout, err := nfseLayout(c)
+	if err != nil {
+		return nil, err
+	}
 	var opts []adn.Option
 	if c.DANFSeURL != "" {
 		opts = append(opts, adn.WithDANFSeURL(c.DANFSeURL))
 	}
-	log.Printf("api: NFS-e enabled (tpAmb=%d, adn=%s, danfse=%t)", int(env), c.ADNURL, c.DANFSeURL != "")
+	log.Printf("api: NFS-e enabled (tpAmb=%d, leiaute=%s, adn=%s, danfse=%t)", int(env), layout, c.ADNURL, c.DANFSeURL != "")
 	return &app.NFSeDeps{
 		Store:       db.NFSeStore(),
 		Certs:       certs,
@@ -100,7 +104,25 @@ func nfseDepsFromConfig(c config.NFSeConfig, db *persistence.DB) (*app.NFSeDeps,
 		ADN:         adn.NewClient(c.ADNURL, signer, opts...),
 		Importer:    a1import.New(signer, certs),
 		Environment: env,
+		Layout:      layout,
 	}, nil
+}
+
+// nfseLayout picks the DPS schema version. Each Sefin endpoint accepts only
+// one: produção restrita and the production /v2 endpoints take 1.02, the
+// production SefinNacional endpoint still takes 1.01.
+func nfseLayout(c config.NFSeConfig) (nfse.Layout, error) {
+	if c.Layout != "" {
+		l, err := nfse.ParseLayout(c.Layout)
+		if err != nil {
+			return "", fmt.Errorf("PAYMENT_NFSE_LEIAUTE: %w", err)
+		}
+		return l, nil
+	}
+	if c.Producao {
+		return nfse.Layout101, nil
+	}
+	return nfse.Layout102, nil
 }
 
 // vaultHTTPClient trusts the system roots plus, when caFile is set, the PEM
