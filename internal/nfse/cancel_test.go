@@ -119,6 +119,7 @@ func TestCancelAfterALostAnswer(t *testing.T) {
 		"same id and found":     {fakeEvents{err: refused("E0802"), found: []byte("<evento/>")}, true, 1},
 		"linked to other event": {fakeEvents{err: refused("E0840"), findErr: ErrNotFound}, false, 1},
 		"cannot ask":            {fakeEvents{err: refused("E0840"), findErr: lost}, false, 1},
+		"same id, lookup late":  {fakeEvents{err: refused("E0802"), findErr: ErrNotFound}, false, 1},
 		"deadline is over":      {fakeEvents{err: refused("E0822")}, false, 0},
 		"no answer":             {fakeEvents{err: lost}, false, 0},
 	} {
@@ -131,10 +132,37 @@ func TestCancelAfterALostAnswer(t *testing.T) {
 	}
 }
 
+// TestCancelLateLookupIsRetryable: the government has the request, so a refusal
+// would be wrong.
+func TestCancelLateLookupIsRetryable(t *testing.T) {
+	e, _ := provisionEmitter(t, testCNPJ, 24*time.Hour, &fakeTransmitter{})
+	ev := &fakeEvents{err: &BusinessError{Items: []BusinessErrorItem{{Code: "E0802"}}}, findErr: ErrNotFound}
+	_, err := e.Cancel(context.Background(), ev, cancelCommand())
+	var te *TransportError
+	if _, refused := AsBusinessError(err); refused || !errors.As(err, &te) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// TestCancelKeepsTheFactsOfAnOlderCancellation: made on the national portal, for
+// instance.
+func TestCancelKeepsTheFactsOfAnOlderCancellation(t *testing.T) {
+	e, _ := provisionEmitter(t, testCNPJ, 24*time.Hour, &fakeTransmitter{})
+	old := `<evento xmlns="http://www.sped.fazenda.gov.br/nfse"><infEvento Id="EVT"><pedRegEvento versao="1.02"><infPedReg>` +
+		`<dhEvento>2026-06-02T10:00:00-03:00</dhEvento><e101101><cMotivo>1</cMotivo><xMotivo>Erro no valor da nota</xMotivo></e101101>` +
+		`</infPedReg></pedRegEvento></infEvento></evento>`
+	ev := &fakeEvents{err: &BusinessError{Items: []BusinessErrorItem{{Code: "E0840"}}}, found: []byte(old)}
+	em, err := e.Cancel(context.Background(), ev, cancelCommand())
+	if err != nil || em.CancelReason != "Erro no valor da nota" ||
+		!em.CancelledAt.Equal(time.Date(2026, 6, 2, 13, 0, 0, 0, time.UTC)) || string(em.CancelXML) != old {
+		t.Errorf("em = %+v, err = %v", em, err)
+	}
+}
+
 func TestEmitIBSCBSNeedsLayout102(t *testing.T) {
 	cmd := validCommand()
 	cmd.NBSCode, cmd.IBSCBS = "111062000", &IBSCBS{Classification: "000001", OperationCode: "100301"}
-	for layout, want := range map[Layout]error{"": ErrInvalidIBSCBS, Layout101: ErrInvalidIBSCBS, Layout102: nil} {
+	for layout, want := range map[Layout]error{"": ErrLayoutUnsupported, Layout101: ErrLayoutUnsupported, Layout102: nil} {
 		e, _ := provisionEmitter(t, testCNPJ, 24*time.Hour, &fakeTransmitter{receipt: Receipt{ChaveAcesso: testChave}}, WithLayout(layout))
 		if _, err := e.Emit(context.Background(), cmd); !errors.Is(err, want) {
 			t.Errorf("layout %q: err = %v, want %v", layout, err, want)

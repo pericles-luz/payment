@@ -278,7 +278,7 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 		return Emission{}, err
 	}
 	if dps.IBSCBS != nil && e.layout != Layout102 {
-		return Emission{}, ErrInvalidIBSCBS
+		return Emission{}, ErrLayoutUnsupported
 	}
 	dps.Layout = e.layout
 	if stale.DPSID != "" && !foreign {

@@ -42,6 +42,9 @@ var (
 	ErrEmptyTenant      = errors.New("a1import: tenant required")
 	ErrUntrustedChain   = errors.New("a1import: certificate was not issued under ICP-Brasil")
 	ErrOlderCertificate = errors.New("a1import: certificate expires before the one already on file")
+	// ErrCompanyCertOnFile refuses an e-CPF while a valid e-CNPJ is in custody:
+	// the import would destroy the company's key for one that may not answer for it.
+	ErrCompanyCertOnFile = errors.New("a1import: a valid e-CNPJ is on file and an e-CPF cannot replace it")
 )
 
 // KeyCustody puts the private key into non-exportable custody and retires the
@@ -174,14 +177,19 @@ func (i *Importer) Import(ctx context.Context, tenantID string, pfx []byte, pass
 		meta.Subject, _, _ = strings.Cut(meta.Subject, ":")
 	}
 	var retire string
-	switch _, current, err := i.certs.Get(ctx, companyID); {
+	switch currentChain, current, err := i.certs.Get(ctx, companyID); {
 	case errors.Is(err, custody.ErrCertNotFound):
 	case err != nil:
 		return Result{}, err
 	case current.Serial != meta.Serial:
+		currentPerson := len(currentChain) > 0 && isPersonCert(currentChain[0])
+		if person && !currentPerson && now.Before(current.NotAfter) {
+			return Result{}, ErrCompanyCertOnFile
+		}
 		// Refuse a downgrade before touching Vault: re-sending last year's
-		// file would otherwise shred the renewed certificate's key.
-		if meta.NotAfter.Before(current.NotAfter) {
+		// file would otherwise shred the renewed certificate's key. An e-CNPJ
+		// taking over from an e-CPF is not one.
+		if meta.NotAfter.Before(current.NotAfter) && (person || !currentPerson) {
 			return Result{}, ErrOlderCertificate
 		}
 		retire = current.Serial

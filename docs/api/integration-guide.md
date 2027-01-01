@@ -451,7 +451,8 @@ validade em `GET /v1/nfse-certificates/{cnpj}` (`expires_in_days`).
 Também serve o **e-CPF A1 de quem responde pelo CNPJ** (titular do MEI, responsável legal ou
 procurador). O gateway não tem como conferir esse vínculo: quem confere é o governo, em cada
 nota (rejeição `E0718`). Com e-CPF, o governo pode recusar o **cancelamento** pela API
-(`E0812`); nesse caso, cancele pelo portal nacional.
+(`E0812`); nesse caso, cancele pelo portal nacional. Um e-CPF não substitui um e-CNPJ ainda
+válido (`409 nfse_cert_company_on_file`); o e-CNPJ substitui o e-CPF em qualquer caso.
 
 ### 13.2 Emitir
 

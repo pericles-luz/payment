@@ -470,7 +470,7 @@ func TestEventErrors(t *testing.T) {
 		status  int
 		body    string
 		refused bool
-	}{{400, refusal, true}, {200, refusal, true}, {500, refusal, false}, {429, refusal, false}, {400, `{}`, false}} {
+	}{{400, refusal, true}, {200, refusal, true}, {500, refusal, false}, {429, refusal, false}, {400, `{}`, false}, {200, `{}`, false}, {201, `{"eventoXmlGZipB64":"x"}`, false}} {
 		status, body = tc.status, tc.body
 		_, err := c.SendEvent(context.Background(), "tenant-A", eventChave, []byte("x"))
 		be, refused := nfse.AsBusinessError(err)

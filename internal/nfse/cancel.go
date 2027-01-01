@@ -2,6 +2,7 @@ package nfse
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"strings"
@@ -105,18 +106,51 @@ func (e *Emitter) Cancel(ctx context.Context, events EventClient, cmd CancelComm
 		// this a success; any other event keeps the refusal.
 		found, ferr := events.FindEvent(ctx, cmd.CompanyID, em.ChaveAcesso, CancelEvent)
 		if errors.Is(ferr, ErrNotFound) {
+			if be.has(eventDuplicateCode) {
+				// This very request was received before: the lookup is late.
+				return Emission{}, &TransportError{Op: "find_event", Err: fmt.Errorf("event received before and not found yet: %v", err)}
+			}
 			return Emission{}, err
 		}
 		if ferr != nil {
 			return Emission{}, ferr
 		}
 		event = found
+		// It may be an older cancellation, made elsewhere: what counts is its own
+		// date and reason.
+		at, reason := cancelEventFacts(found)
+		if !at.IsZero() {
+			now = at
+		}
+		if reason != "" {
+			text = reason
+		}
 	}
 	em.Status = StatusCancelled
 	em.CancelledAt = now
 	em.CancelReason = text
 	em.CancelXML = event
 	return em, nil
+}
+
+// cancelEventFacts reads the date and the reason of a registered cancellation.
+func cancelEventFacts(event []byte) (time.Time, string) {
+	var doc struct {
+		Request struct {
+			At     string `xml:"dhEvento"`
+			Cancel struct {
+				Text string `xml:"xMotivo"`
+			} `xml:"e101101"`
+		} `xml:"infEvento>pedRegEvento>infPedReg"`
+	}
+	if err := xml.Unmarshal(event, &doc); err != nil {
+		return time.Time{}, ""
+	}
+	at, err := time.Parse(time.RFC3339, strings.TrimSpace(doc.Request.At))
+	if err != nil {
+		return time.Time{}, ""
+	}
+	return at.UTC(), strings.TrimSpace(doc.Request.Cancel.Text)
 }
 
 // marshalCancelRequest serialises <infPedReg> in canonical form, in the element

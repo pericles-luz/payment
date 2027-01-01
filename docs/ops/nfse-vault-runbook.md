@@ -154,7 +154,8 @@ A resposta traz serial e validade. A importação aparece na auditoria como `nfs
 4. **Leiaute.** Cada endereço da Sefin aceita só uma versão da DPS. Sem `PAYMENT_NFSE_LEIAUTE`, o
    payment usa 1.02 em produção restrita e 1.01 em produção (`https://sefin.nfse.gov.br/SefinNacional`).
    Nos endereços `/v2` de produção, defina `PAYMENT_NFSE_LEIAUTE=1.02`. Versão errada volta como
-   rejeição `E1235` no atributo `versao`.
+   rejeição `E1235` no atributo `versao`. O grupo de IBS/CBS, obrigatório para `nao_optante`, só
+   existe no 1.02: no 1.01 esse pedido responde `503 nfse_layout_unsupported`.
 
 ## Rollback
 

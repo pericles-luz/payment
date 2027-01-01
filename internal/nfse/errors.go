@@ -58,6 +58,10 @@ var (
 	// ErrInvalidIBSCBS is returned when the IBS/CBS classification is missing for
 	// a não optante, malformed, or used with a DPS layout before 1.02.
 	ErrInvalidIBSCBS = errors.New("nfse: invalid IBS/CBS classification")
+
+	// ErrLayoutUnsupported is returned when the emission needs a group that the
+	// server's configured layout does not have. The request itself is valid.
+	ErrLayoutUnsupported = errors.New("nfse: the configured layout does not carry IBS/CBS")
 	// ErrInvalidRegistration is returned for a municipal registration over 15
 	// characters.
 	ErrInvalidRegistration = errors.New("nfse: municipal registration must have up to 15 characters")

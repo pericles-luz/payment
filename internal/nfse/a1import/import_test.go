@@ -326,6 +326,37 @@ func TestImportPersonCertificate(t *testing.T) {
 	}
 }
 
+// TestImportPersonNeverReplacesACompany: an e-CPF uploaded by mistake must not
+// destroy a working e-CNPJ key, and an e-CNPJ may take over from an e-CPF.
+func TestImportPersonNeverReplacesACompany(t *testing.T) {
+	const holder = "0101198012345678901000000000000000000000000000SSPSP"
+	ctx := context.Background()
+	person := certOpts{cn: "MARIA DE TESTE:12345678901", cpfData: holder, notAfter: testNow.AddDate(2, 0, 0)}
+	company := certOpts{cnpj: testCNPJ, notAfter: testNow.AddDate(1, 0, 0)}
+	send := func(imp *Importer, o certOpts) error {
+		key, leaf, ca := newA1(t, o)
+		_, err := imp.Import(ctx, testTenant, encodePFX(t, pkcs12.Modern, key, leaf, ca), testPass, testCNPJ)
+		return err
+	}
+
+	keys := &fakeKeys{}
+	imp, _ := newImporterT(t, keys)
+	if err := send(imp, company); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(imp, person); !errors.Is(err, ErrCompanyCertOnFile) || keys.calls != 1 || len(keys.retired) != 0 {
+		t.Errorf("e-CPF over e-CNPJ: %v, calls %d, retired %v", err, keys.calls, keys.retired)
+	}
+
+	imp, _ = newImporterT(t, &fakeKeys{})
+	if err := send(imp, person); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(imp, company); err != nil {
+		t.Errorf("e-CNPJ over a longer e-CPF: %v", err)
+	}
+}
+
 func TestImportLetteredCNPJ(t *testing.T) {
 	for name, o := range map[string]certOpts{
 		"SAN":         {cnpj: "12ABC34501DE35", cn: "CLINICA"},

@@ -358,6 +358,7 @@ func TestNFSeCertificateRoutes(t *testing.T) {
 	}{
 		{a1import.ErrWrongPassword, 422, "nfse_cert_wrong_password"},
 		{a1import.ErrOlderCertificate, 409, "nfse_cert_older"},
+		{a1import.ErrCompanyCertOnFile, 409, "nfse_cert_company_on_file"},
 		{custody.ErrVaultTransport, 503, "nfse_custody_unavailable"},
 	} {
 		f.imp.err = tc.err

@@ -1195,7 +1195,7 @@ paths:
               schema: { $ref: "#/components/schemas/NFSeError" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "409":
-          description: Certificado mais antigo que o atual (`nfse_cert_older`).
+          description: Certificado mais antigo que o atual (`nfse_cert_older`), ou e-CPF enviado com um e-CNPJ válido em custódia (`nfse_cert_company_on_file`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/NFSeError" }

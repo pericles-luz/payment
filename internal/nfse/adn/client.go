@@ -291,9 +291,11 @@ func (c *Client) SendEvent(ctx context.Context, companyID, chaveAcesso string, s
 	if err := answerError(status, items); err != nil {
 		return nil, err
 	}
+	// Fail closed, as Transmit does: without the event there is no proof that it
+	// was registered, and a retry finds out (E0840/E0802).
 	event, err := gunzipB64(out.EventXMLGZipB64)
-	if err != nil {
-		return nil, nil // registered: losing its copy is not a failure
+	if err != nil || len(event) == 0 {
+		return nil, &nfse.TransportError{Op: "empty_event", Err: fmt.Errorf("no event document (status %d)", status)}
 	}
 	return event, nil
 }
