@@ -17,7 +17,12 @@ const (
 	StatusAuthorized Status = "authorized"
 	// StatusRejected means the ADN rejected the DPS on a business rule.
 	StatusRejected Status = "rejected"
+	// StatusCancelled means an authorised NFS-e was cancelled by its emitter.
+	StatusCancelled Status = "cancelled"
 )
+
+// Issued reports whether an NFS-e exists for the emission, cancelled or not.
+func (s Status) Issued() bool { return s == StatusAuthorized || s == StatusCancelled }
 
 // Emission is the persisted record of an NFS-e emission attempt. It is what
 // GET /api/v1/nfse/{id} returns and what an idempotent replay reuses. It is
@@ -29,13 +34,13 @@ type Emission struct {
 	TenantID string
 	// IdempotencyKey, when set, dedupes retries of the same logical request.
 	IdempotencyKey string
-	// EmitterCNPJ is the MEI that emitted (digits only).
+	// EmitterCNPJ is the CNPJ that emitted.
 	EmitterCNPJ string
 	// Competencia is the service month.
 	Competencia Competencia
 	// ServiceValueCents mirrors the DPS value.
 	ServiceValueCents int64
-	// Status is pending|authorized|rejected.
+	// Status is pending|authorized|rejected|cancelled.
 	Status Status
 	// ChaveAcesso is the ADN access key (50 digits) when authorised.
 	ChaveAcesso string
@@ -59,6 +64,11 @@ type Emission struct {
 	// Status is rejected.
 	RejectionCode    string
 	RejectionMessage string
+	// CancelledAt, CancelReason and CancelXML (the event document) are set when
+	// Status is cancelled.
+	CancelledAt  time.Time
+	CancelReason string
+	CancelXML    []byte
 	// CreatedAt is when the record was stored (UTC).
 	CreatedAt time.Time
 }

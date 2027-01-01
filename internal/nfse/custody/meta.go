@@ -39,7 +39,7 @@ type A1Meta struct {
 	// NotAfter is the certificate expiry (UTC), tracked for the lifecycle job
 	// and the a1_cert_expiry_days metric (SIN-67486 §5).
 	NotAfter time.Time
-	// CNPJHash is the SHA-256 (hex) of the holder CNPJ digits — never the raw
+	// CNPJHash is the SHA-256 (hex) of the normalised CNPJ — never the raw
 	// value, so the store leaks no personal document.
 	CNPJHash string
 	// Subject is the leaf certificate subject Common Name, kept for operator
@@ -81,20 +81,25 @@ func SerialHex(c *x509.Certificate) string {
 	return strings.ToLower(c.SerialNumber.Text(16))
 }
 
-// HashCNPJ returns the SHA-256 (hex) of the digits of cnpj. Non-digit
-// characters (dots, slashes, dashes) are stripped so formatting does not change
-// the hash.
+// HashCNPJ returns the SHA-256 (hex) of the normalised cnpj, so formatting does
+// not change the hash.
 func HashCNPJ(cnpj string) string {
-	sum := sha256.Sum256([]byte(onlyDigits(cnpj)))
+	sum := sha256.Sum256([]byte(NormalizeCNPJ(cnpj)))
 	return hex.EncodeToString(sum[:])
 }
 
-func onlyDigits(s string) string {
+// NormalizeCNPJ strips the punctuation and upper-cases the letters a CNPJ may
+// carry since July 2026. An all-digit CNPJ normalises to the same 14 digits as
+// before, which keeps every existing custody id and hash valid.
+func NormalizeCNPJ(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if r >= '0' && r <= '9' {
+		switch {
+		case r >= '0' && r <= '9', r >= 'A' && r <= 'Z':
 			b.WriteRune(r)
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r - 'a' + 'A')
 		}
 	}
 	return b.String()

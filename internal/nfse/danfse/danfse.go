@@ -29,15 +29,19 @@ var generator = sync.OnceValues(func() (service.ServicoGeracaoPdf, error) {
 	), nil
 })
 
-// Render returns the one-page PDF of the NFS-e document xml.
-func Render(ctx context.Context, xml []byte) ([]byte, error) {
+// Render returns the one-page PDF of the NFS-e document xml, with the
+// "CANCELADA" watermark when cancelled.
+func Render(ctx context.Context, xml []byte, cancelled bool) ([]byte, error) {
 	g, err := generator()
 	if err != nil {
 		return nil, fmt.Errorf("danfse: %w", err)
 	}
-	// VALIDA: the gateway does not cancel or replace NFS-e, so there is no
-	// watermark; false: no receipt stub (optional, NT 008 item 2.3.3).
-	pdf, err := g.Executar(ctx, xml, enums.VALIDA, false)
+	situation := enums.VALIDA
+	if cancelled {
+		situation = enums.CANCELADA
+	}
+	// false: no receipt stub (optional, NT 008 item 2.3.3).
+	pdf, err := g.Executar(ctx, xml, situation, false)
 	if err != nil {
 		return nil, fmt.Errorf("danfse: %w", err)
 	}

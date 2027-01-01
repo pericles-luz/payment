@@ -357,8 +357,20 @@ type ValoresIBSCBS struct {
 	Trib TribIBSCBS `xml:"trib"`
 }
 
+// TribIBSCBS carries CST and cClassTrib directly in layout 1.02 and inside
+// gIBSCBS before it.
 type TribIBSCBS struct {
-	GIBSCBS GIBSCBS `xml:"gIBSCBS"`
+	CST        string  `xml:"CST"`
+	CClassTrib string  `xml:"cClassTrib"`
+	GIBSCBS    GIBSCBS `xml:"gIBSCBS"`
+}
+
+// Classification returns CST and cClassTrib from wherever the layout puts them.
+func (t TribIBSCBS) Classification() (cst, cClassTrib string) {
+	if t.CST != "" || t.CClassTrib != "" {
+		return t.CST, t.CClassTrib
+	}
+	return t.GIBSCBS.CST, t.GIBSCBS.CClassTrib
 }
 
 type GIBSCBS struct {

@@ -95,15 +95,19 @@ func marshalInfDPS(d *DPS) ([]byte, string) {
 	}
 	fmt.Fprintf(&b, `<cLocEmi>%s</cLocEmi>`, d.EmitterMunicipalityCode)
 
-	fmt.Fprintf(&b, `<prest><CNPJ>%s</CNPJ><regTrib>`, d.EmitterCNPJ)
+	fmt.Fprintf(&b, `<prest><CNPJ>%s</CNPJ>`, d.EmitterCNPJ)
+	if d.EmitterRegistration != "" {
+		fmt.Fprintf(&b, `<IM>%s</IM>`, xmlEscape(d.EmitterRegistration))
+	}
+	b.WriteString(`<regTrib>`)
 	fmt.Fprintf(&b, `<opSimpNac>%d</opSimpNac>`, int(d.Regime))
 	if d.Regime == SimplesMEEPP {
 		// 1 = federal and municipal taxes collected through the Simples.
 		// Forbidden for MEI (E0162).
 		b.WriteString(`<regApTribSN>1</regApTribSN>`)
 	}
-	// 0 = no special regime; mandatory for MEI (E0174).
-	b.WriteString(`<regEspTrib>0</regEspTrib></regTrib></prest>`)
+	// 0 = no special regime; mandatory for the optantes (E0174, E0175).
+	fmt.Fprintf(&b, `<regEspTrib>%d</regEspTrib></regTrib></prest>`, int(d.SpecialRegime))
 
 	if t := d.Tomador; t != nil {
 		// TCInfPessoa order: CNPJ|CPF, xNome, email.
@@ -149,19 +153,38 @@ func marshalInfDPS(d *DPS) ([]byte, string) {
 	fmt.Fprintf(&b, `<vServPrest><vServ>%s</vServ></vServPrest>`, formatValor(d.ServiceValueCents))
 	b.WriteString(`<trib>`)
 	// 1 = operação tributável; 1 = ISSQN não retido (retention is forbidden
-	// for MEI, E0583). No pAliq: with no retention and the ISS collected
-	// through the Simples, the Sefin forbids it for both regimes (E0600,
-	// E0625, E0631).
-	b.WriteString(`<tribMun><tribISSQN>1</tribISSQN><tpRetISSQN>1</tpRetISSQN></tribMun>`)
-	if d.Regime == SimplesMEEPP {
+	// for MEI, E0583). pAliq is only for a não optante: with no retention and
+	// the ISS collected through the Simples, the Sefin forbids it for both
+	// Simples regimes (E0600, E0625, E0631).
+	b.WriteString(`<tribMun><tribISSQN>1</tribISSQN><tpRetISSQN>1</tpRetISSQN>`)
+	if d.ISSRateBps > 0 {
+		fmt.Fprintf(&b, `<pAliq>%s</pAliq>`, formatValor(int64(d.ISSRateBps)))
+	}
+	b.WriteString(`</tribMun>`)
+	switch {
+	case d.ApproxTaxes != nil:
+		// Não optante: neither indTotTrib nor pTotTribSN is accepted (E0713).
+		fmt.Fprintf(&b, `<totTrib><pTotTrib><pTotTribFed>%s</pTotTribFed><pTotTribEst>%s</pTotTribEst><pTotTribMun>%s</pTotTribMun></pTotTrib></totTrib>`,
+			formatValor(int64(d.ApproxTaxes.FederalBps)), formatValor(int64(d.ApproxTaxes.StateBps)), formatValor(int64(d.ApproxTaxes.MunicipalBps)))
+	case d.Regime == SimplesMEEPP:
 		// ME/EPP must state its approximate Simples rate; indTotTrib is
 		// forbidden for it (E0712).
 		fmt.Fprintf(&b, `<totTrib><pTotTribSN>%s</pTotTribSN></totTrib>`, formatValor(int64(d.SimplesTaxRateBps)))
-	} else {
+	default:
 		// MEI: 0 = no estimated tax total; pTotTribSN is forbidden (E0710).
 		b.WriteString(`<totTrib><indTotTrib>0</indTotTrib></totTrib>`)
 	}
 	b.WriteString(`</trib></valores>`)
+	if g := d.IBSCBS; g != nil {
+		b.WriteString(`<IBSCBS>`)
+		if g.OperationCode != "" {
+			fmt.Fprintf(&b, `<cIndOp>%s</cIndOp>`, g.OperationCode)
+		}
+		// The CST is, by construction of the table, the first 3 digits of
+		// cClassTrib.
+		fmt.Fprintf(&b, `<valores><trib><CST>%s</CST><cClassTrib>%s</cClassTrib></trib></valores></IBSCBS>`,
+			g.Classification[:3], g.Classification)
+	}
 	b.WriteString(`</infDPS>`)
 	return []byte(b.String()), id
 }
@@ -186,14 +209,14 @@ func buildSignedInfo(refID string, infDigest []byte) []byte {
 	return []byte(b.String())
 }
 
-// SignedDPS is the result of assembling and signing a DPS: the full enveloped
-// XML plus the pieces a verifier / audit needs.
+// SignedDPS is the result of assembling and signing a DPS or an event request:
+// the full enveloped XML plus the pieces a verifier / audit needs.
 type SignedDPS struct {
-	// XML is the full <DPS> document with the enveloped <Signature>.
+	// XML is the full document with the enveloped <Signature>.
 	XML []byte
-	// ID is the DPS element Id (referenced by the signature).
+	// ID is the signed element Id (referenced by the signature).
 	ID string
-	// DigestValue is the base64 SHA-256 of the infDPS (the Reference digest).
+	// DigestValue is the base64 SHA-256 of the signed element (the Reference digest).
 	DigestValue string
 	// SignatureValue is the base64 RSA signature over the SignedInfo.
 	SignatureValue string
@@ -216,7 +239,13 @@ func Sign(d *DPS, sign SignFunc, leafDER []byte) (*SignedDPS, error) {
 		layout = Layout101
 	}
 	infDPS, id := marshalInfDPS(d)
-	infDigest := sha256.Sum256(infDPS)
+	return signEnveloped("DPS", layout, infDPS, id, sign, leafDER)
+}
+
+// signEnveloped wraps inf (the canonical form of the element whose Id is id) in
+// <root versao="layout"> and appends its enveloped signature.
+func signEnveloped(root string, layout Layout, inf []byte, id string, sign SignFunc, leafDER []byte) (*SignedDPS, error) {
+	infDigest := sha256.Sum256(inf)
 
 	signedInfo := buildSignedInfo(id, infDigest[:])
 	siDigest := sha256.Sum256(signedInfo)
@@ -230,14 +259,14 @@ func Sign(d *DPS, sign SignFunc, leafDER []byte) (*SignedDPS, error) {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, `<?xml version="1.0" encoding="UTF-8"?>`)
-	fmt.Fprintf(&b, `<DPS xmlns="%s" versao="%s">`, nsDPS, layout)
-	b.Write(infDPS)
+	fmt.Fprintf(&b, `<%s xmlns="%s" versao="%s">`, root, nsDPS, layout)
+	b.Write(inf)
 	fmt.Fprintf(&b, `<Signature xmlns="%s">`, nsDSig)
 	b.Write(signedInfo)
 	fmt.Fprintf(&b, `<SignatureValue>%s</SignatureValue>`, sigB64)
 	fmt.Fprintf(&b, `<KeyInfo><X509Data><X509Certificate>%s</X509Certificate></X509Data></KeyInfo>`, certB64)
 	b.WriteString(`</Signature>`)
-	b.WriteString(`</DPS>`)
+	fmt.Fprintf(&b, `</%s>`, root)
 
 	return &SignedDPS{
 		XML:            []byte(b.String()),

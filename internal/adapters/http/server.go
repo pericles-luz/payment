@@ -565,6 +565,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/nfse-certificates/{cnpj}", s.handleGetNFSeCertificate)
 			r.Post("/nfse", s.handleEmitNFSe)
 			r.Get("/nfse/{id}", s.handleGetNFSe)
+			r.Post("/nfse/{id}/cancel", s.handleCancelNFSe)
 			r.Get("/nfse/{id}/xml", s.handleGetNFSeXML)
 			r.Get("/nfse/{id}/pdf", s.handleGetNFSePDF)
 			// BolePix boletos — full lifecycle: register with fine/interest/discount

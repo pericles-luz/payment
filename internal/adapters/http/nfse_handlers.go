@@ -25,6 +25,7 @@ import (
 // GET  /v1/nfse/{id}                the emission (tenant-scoped)
 // GET  /v1/nfse/{id}/xml            the authorised NFS-e XML
 // GET  /v1/nfse/{id}/pdf            the DANFSe, rendered from the stored XML
+// POST /v1/nfse/{id}/cancel         cancel an authorised NFS-e
 // PUT  /v1/nfse-certificates         custody the tenant's A1 for a CNPJ
 // GET  /v1/nfse-certificates/{cnpj}  certificate metadata
 //
@@ -45,13 +46,35 @@ type emitNFSeRequest struct {
 	CodigoServico      string `json:"codigo_servico"`
 	// CodigoMunicipal is cTribMun (3 digits) and CodigoNBS is cNBS (9 digits):
 	// optional, as the município requires.
-	CodigoMunicipal    string          `json:"codigo_tributacao_municipal"`
-	CodigoNBS          string          `json:"codigo_nbs"`
-	Descricao          string          `json:"descricao"`
-	ValorCents         int64           `json:"valor_cents"`
-	SimplesNacional    string          `json:"simples_nacional"`
-	AliquotaSimplesBps int             `json:"aliquota_simples_bps"`
-	Tomador            *tomadorRequest `json:"tomador"`
+	CodigoMunicipal    string `json:"codigo_tributacao_municipal"`
+	CodigoNBS          string `json:"codigo_nbs"`
+	Descricao          string `json:"descricao"`
+	ValorCents         int64  `json:"valor_cents"`
+	SimplesNacional    string `json:"simples_nacional"`
+	AliquotaSimplesBps int    `json:"aliquota_simples_bps"`
+	// InscricaoMunicipal is IM: only when the município has the emitter in its
+	// national register (CNC).
+	InscricaoMunicipal string `json:"inscricao_municipal"`
+	// RegimeEspecial, AliquotaISSBps and TributosAproximados are for
+	// simples_nacional "nao_optante", which requires the last one and IBSCBS.
+	RegimeEspecial      string              `json:"regime_especial"`
+	AliquotaISSBps      int                 `json:"aliquota_iss_bps"`
+	TributosAproximados *approxTaxesRequest `json:"tributos_aproximados_bps"`
+	IBSCBS              *ibsCBSRequest      `json:"ibs_cbs"`
+	Tomador             *tomadorRequest     `json:"tomador"`
+}
+
+type approxTaxesRequest struct {
+	Federal   int `json:"federal"`
+	Estadual  int `json:"estadual"`
+	Municipal int `json:"municipal"`
+}
+
+// ibsCBSRequest classifies the operation: cClassTrib (the CST is its first 3
+// digits) and cIndOp.
+type ibsCBSRequest struct {
+	Classificacao     string `json:"classificacao"`
+	IndicadorOperacao string `json:"indicador_operacao"`
 }
 
 type tomadorRequest struct {
@@ -62,40 +85,48 @@ type tomadorRequest struct {
 
 // nfseEmissionView is the tenant-facing emission.
 type nfseEmissionView struct {
-	ID               string `json:"id"`
-	Status           string `json:"status"`
-	CNPJ             string `json:"cnpj"`
-	Competencia      string `json:"competencia"`
-	ValorCents       int64  `json:"valor_cents"`
-	Serie            string `json:"serie,omitempty"`
-	NumeroDPS        string `json:"numero_dps,omitempty"`
-	TomadorDocumento string `json:"tomador_documento,omitempty"`
-	TomadorNome      string `json:"tomador_nome,omitempty"`
-	ChaveAcesso      string `json:"chave_acesso,omitempty"`
-	NumeroNFSe       string `json:"numero_nfse,omitempty"`
-	DPSID            string `json:"dps_id,omitempty"`
-	RejeicaoCodigo   string `json:"rejeicao_codigo,omitempty"`
-	RejeicaoMensagem string `json:"rejeicao_mensagem,omitempty"`
-	CriadaEm         string `json:"criada_em"`
+	ID                 string `json:"id"`
+	Status             string `json:"status"`
+	CNPJ               string `json:"cnpj"`
+	Competencia        string `json:"competencia"`
+	ValorCents         int64  `json:"valor_cents"`
+	Serie              string `json:"serie,omitempty"`
+	NumeroDPS          string `json:"numero_dps,omitempty"`
+	TomadorDocumento   string `json:"tomador_documento,omitempty"`
+	TomadorNome        string `json:"tomador_nome,omitempty"`
+	ChaveAcesso        string `json:"chave_acesso,omitempty"`
+	NumeroNFSe         string `json:"numero_nfse,omitempty"`
+	DPSID              string `json:"dps_id,omitempty"`
+	RejeicaoCodigo     string `json:"rejeicao_codigo,omitempty"`
+	RejeicaoMensagem   string `json:"rejeicao_mensagem,omitempty"`
+	CanceladaEm        string `json:"cancelada_em,omitempty"`
+	MotivoCancelamento string `json:"motivo_cancelamento,omitempty"`
+	CriadaEm           string `json:"criada_em"`
 }
 
 func toNFSeEmissionView(e nfse.Emission) nfseEmissionView {
+	cancelledAt := ""
+	if !e.CancelledAt.IsZero() {
+		cancelledAt = e.CancelledAt.UTC().Format(time.RFC3339)
+	}
 	return nfseEmissionView{
-		ID:               e.ID,
-		Status:           string(e.Status),
-		CNPJ:             e.EmitterCNPJ,
-		Competencia:      formatCompetencia(e.Competencia),
-		ValorCents:       e.ServiceValueCents,
-		Serie:            e.Series,
-		NumeroDPS:        e.Number,
-		TomadorDocumento: e.TomadorDocument,
-		TomadorNome:      e.TomadorName,
-		ChaveAcesso:      e.ChaveAcesso,
-		NumeroNFSe:       e.NFSeNumber,
-		DPSID:            e.DPSID,
-		RejeicaoCodigo:   e.RejectionCode,
-		RejeicaoMensagem: e.RejectionMessage,
-		CriadaEm:         e.CreatedAt.UTC().Format(time.RFC3339),
+		CanceladaEm:        cancelledAt,
+		MotivoCancelamento: e.CancelReason,
+		ID:                 e.ID,
+		Status:             string(e.Status),
+		CNPJ:               e.EmitterCNPJ,
+		Competencia:        formatCompetencia(e.Competencia),
+		ValorCents:         e.ServiceValueCents,
+		Serie:              e.Series,
+		NumeroDPS:          e.Number,
+		TomadorDocumento:   e.TomadorDocument,
+		TomadorNome:        e.TomadorName,
+		ChaveAcesso:        e.ChaveAcesso,
+		NumeroNFSe:         e.NFSeNumber,
+		DPSID:              e.DPSID,
+		RejeicaoCodigo:     e.RejectionCode,
+		RejeicaoMensagem:   e.RejectionMessage,
+		CriadaEm:           e.CreatedAt.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -145,6 +176,20 @@ func parseRegime(s string) (nfse.SimplesNacional, bool) {
 		return nfse.SimplesMEI, true
 	case "me_epp":
 		return nfse.SimplesMEEPP, true
+	case "nao_optante":
+		return nfse.SimplesNone, true
+	}
+	return 0, false
+}
+
+func parseSpecialRegime(s string) (nfse.SpecialRegime, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return nfse.SpecialNone, true
+	case "profissional_autonomo":
+		return nfse.SpecialAutonomous, true
+	case "sociedade_profissionais":
+		return nfse.SpecialProfessionals, true
 	}
 	return 0, false
 }
@@ -193,7 +238,12 @@ func (s *Server) handleEmitNFSe(w http.ResponseWriter, r *http.Request) {
 	}
 	regime, ok := parseRegime(req.SimplesNacional)
 	if !ok {
-		writeNFSeCoded(w, http.StatusBadRequest, "nfse_invalid_regime", "simples_nacional must be mei or me_epp")
+		writeNFSeCoded(w, http.StatusBadRequest, "nfse_invalid_regime", "simples_nacional must be mei, me_epp or nao_optante")
+		return
+	}
+	special, ok := parseSpecialRegime(req.RegimeEspecial)
+	if !ok {
+		writeNFSeCoded(w, http.StatusBadRequest, "nfse_invalid_regime_especial", "regime_especial must be profissional_autonomo or sociedade_profissionais")
 		return
 	}
 	in := app.EmitNFSeInput{
@@ -212,6 +262,15 @@ func (s *Server) handleEmitNFSe(w http.ResponseWriter, r *http.Request) {
 		SimplesTaxRateBps:       req.AliquotaSimplesBps,
 		MunicipalServiceCode:    req.CodigoMunicipal,
 		NBSCode:                 req.CodigoNBS,
+		EmitterRegistration:     req.InscricaoMunicipal,
+		SpecialRegime:           special,
+		ISSRateBps:              req.AliquotaISSBps,
+	}
+	if t := req.TributosAproximados; t != nil {
+		in.ApproxTaxes = &nfse.ApproxTaxes{FederalBps: t.Federal, StateBps: t.Estadual, MunicipalBps: t.Municipal}
+	}
+	if g := req.IBSCBS; g != nil {
+		in.IBSCBS = &nfse.IBSCBS{Classification: strings.TrimSpace(g.Classificacao), OperationCode: strings.TrimSpace(g.IndicadorOperacao)}
 	}
 	if t := req.Tomador; t != nil {
 		in.Tomador = &nfse.Tomador{Document: t.Documento, Name: t.Nome, Email: t.Email}
@@ -243,6 +302,15 @@ func writeNFSeError(w http.ResponseWriter, r *http.Request, em nfse.Emission, er
 		{nfse.ErrInvalidNBS, http.StatusBadRequest, "nfse_invalid_codigo_nbs"},
 		{nfse.ErrInvalidRegime, http.StatusBadRequest, "nfse_invalid_regime"},
 		{nfse.ErrInvalidSimplesTaxRate, http.StatusBadRequest, "nfse_invalid_aliquota_simples"},
+		{nfse.ErrInvalidSpecialRegime, http.StatusBadRequest, "nfse_invalid_regime_especial"},
+		{nfse.ErrInvalidISSRate, http.StatusBadRequest, "nfse_invalid_aliquota_iss"},
+		{nfse.ErrInvalidApproxTaxes, http.StatusBadRequest, "nfse_invalid_tributos_aproximados"},
+		{nfse.ErrInvalidIBSCBS, http.StatusBadRequest, "nfse_invalid_ibs_cbs"},
+		{nfse.ErrLayoutUnsupported, http.StatusServiceUnavailable, "nfse_layout_unsupported"},
+		{nfse.ErrInvalidRegistration, http.StatusBadRequest, "nfse_invalid_inscricao_municipal"},
+		{nfse.ErrInvalidCancelReason, http.StatusBadRequest, "nfse_invalid_motivo"},
+		{nfse.ErrNotCancellable, http.StatusConflict, "nfse_not_cancellable"},
+		{app.ErrNFSeCancelUnavailable, http.StatusServiceUnavailable, "nfse_cancel_unavailable"},
 		{nfse.ErrInvalidTomador, http.StatusBadRequest, "nfse_invalid_tomador"},
 		{nfse.ErrEmptyEmitter, http.StatusBadRequest, "nfse_invalid_cnpj"},
 		{nfse.ErrKeyReused, http.StatusUnprocessableEntity, "nfse_key_reused"},
@@ -281,6 +349,39 @@ func writeNFSeError(w http.ResponseWriter, r *http.Request, em nfse.Emission, er
 	writeDomainError(w, r, err)
 }
 
+type cancelNFSeRequest struct {
+	Codigo string `json:"codigo"`
+	Motivo string `json:"motivo"`
+}
+
+var cancelReasons = map[string]nfse.CancelReason{
+	"erro_emissao":         nfse.CancelWrongEmission,
+	"servico_nao_prestado": nfse.CancelNotProvided,
+	"outros":               nfse.CancelOther,
+}
+
+// handleCancelNFSe cancels an authorised NFS-e. An ADN refusal (the município's
+// deadline, for instance) is 422 nfse_rejected with the emission as it was.
+func (s *Server) handleCancelNFSe(w http.ResponseWriter, r *http.Request) {
+	if !s.nfseAvailable(w) {
+		return
+	}
+	var req cancelNFSeRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	tenantID, id := tenantFromContext(r.Context()), chi.URLParam(r, "id")
+	em, err := s.nfse.Cancel(r.Context(), tenantID, id, cancelReasons[req.Codigo], req.Motivo)
+	if err != nil {
+		if _, refused := nfse.AsBusinessError(err); refused {
+			em, _ = s.nfse.Get(r.Context(), tenantID, id)
+		}
+		writeNFSeError(w, r, em, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toNFSeEmissionView(em))
+}
+
 func (s *Server) handleGetNFSe(w http.ResponseWriter, r *http.Request) {
 	if !s.nfseAvailable(w) {
 		return
@@ -302,7 +403,7 @@ func (s *Server) handleGetNFSeXML(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, r, err)
 		return
 	}
-	if em.Status != nfse.StatusAuthorized || len(em.XML) == 0 {
+	if !em.Status.Issued() || len(em.XML) == 0 {
 		writeNFSeCoded(w, http.StatusNotFound, "nfse_xml_unavailable", "authorised XML unavailable")
 		return
 	}
@@ -435,14 +536,7 @@ func (s *Server) handleGetNFSeCertificate(w http.ResponseWriter, r *http.Request
 		writeNFSeCertError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toNFSeCertView(strings.Map(keepDigit, cnpj), meta))
-}
-
-func keepDigit(r rune) rune {
-	if r >= '0' && r <= '9' {
-		return r
-	}
-	return -1
+	writeJSON(w, http.StatusOK, toNFSeCertView(custody.NormalizeCNPJ(cnpj), meta))
 }
 
 // writeNFSeCertError maps import failures to stable codes: what the client can
@@ -461,6 +555,7 @@ func writeNFSeCertError(w http.ResponseWriter, r *http.Request, err error) {
 		{a1import.ErrNoCNPJ, http.StatusUnprocessableEntity, "nfse_cert_no_cnpj"},
 		{a1import.ErrUntrustedChain, http.StatusUnprocessableEntity, "nfse_cert_untrusted"},
 		{a1import.ErrOlderCertificate, http.StatusConflict, "nfse_cert_older"},
+		{a1import.ErrCompanyCertOnFile, http.StatusConflict, "nfse_cert_company_on_file"},
 		{a1import.ErrCNPJMismatch, http.StatusUnprocessableEntity, "nfse_cert_cnpj_mismatch"},
 		{a1import.ErrCertNotYetValid, http.StatusUnprocessableEntity, "nfse_cert_not_yet_valid"},
 		{custody.ErrCertExpired, http.StatusUnprocessableEntity, "nfse_cert_expired"},

@@ -84,6 +84,15 @@ func TestNFSeReserveSemantics(t *testing.T) {
 		t.Fatalf("empty key lookup: %v", err)
 	}
 	// Release never drops a finished row.
+	gone := done
+	gone.Status, gone.CancelledAt, gone.CancelReason, gone.CancelXML = nfse.StatusCancelled, nfseT0.Add(time.Hour), "serviço não prestado", []byte("<evento/>")
+	if err := s.SaveNFSeEmission(ctx, gone); err != nil {
+		t.Fatalf("save cancelled: %v", err)
+	}
+	if got, err := s.FindNFSeEmission(ctx, "tA", "e4"); err != nil || got.Status != nfse.StatusCancelled || !got.CancelledAt.Equal(gone.CancelledAt) ||
+		got.CancelReason != gone.CancelReason || string(got.CancelXML) != "<evento/>" || string(got.XML) != "<NFSe/>" {
+		t.Fatalf("cancelled = %+v, %v", got, err)
+	}
 	if err := s.ReleaseNFSeEmission(ctx, "tA", "k", "e4"); err != nil {
 		t.Fatalf("release: %v", err)
 	}

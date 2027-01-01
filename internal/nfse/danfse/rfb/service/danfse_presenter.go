@@ -438,8 +438,8 @@ func (p *ServicoApresentacaoDanfse) montarTributacaoIBSCBS(nota models.NFSe) pre
 	cClassTrib := "-"
 	cIndOp := "-"
 	if nota.InfNFSe.IBSCBS != nil && dps.IBSCBS != nil {
-		cst = presentation.TracoSeVazio(dps.IBSCBS.Valores.Trib.GIBSCBS.CST)
-		cClassTrib = presentation.TracoSeVazio(dps.IBSCBS.Valores.Trib.GIBSCBS.CClassTrib)
+		c, k := dps.IBSCBS.Valores.Trib.Classification()
+		cst, cClassTrib = presentation.TracoSeVazio(c), presentation.TracoSeVazio(k)
 		cIndOp = presentation.TracoSeVazio(dps.IBSCBS.CIndOp)
 	}
 

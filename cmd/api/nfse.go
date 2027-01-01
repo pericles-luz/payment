@@ -88,11 +88,13 @@ func nfseDepsFromConfig(c config.NFSeConfig, db *persistence.DB) (*app.NFSeDeps,
 		return nil, err
 	}
 	log.Printf("api: NFS-e enabled (tpAmb=%d, leiaute=%s, adn=%s)", int(env), layout, c.ADNURL)
+	client := adn.NewClient(c.ADNURL, signer)
 	return &app.NFSeDeps{
 		Store:       db.NFSeStore(),
 		Certs:       certs,
 		Signer:      signer,
-		ADN:         adn.NewClient(c.ADNURL, signer),
+		ADN:         client,
+		Events:      client,
 		Importer:    a1import.New(signer, certs),
 		Environment: env,
 		Layout:      layout,

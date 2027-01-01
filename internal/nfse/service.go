@@ -2,6 +2,7 @@ package nfse
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/xml"
 	"errors"
 	"strconv"
@@ -129,8 +130,8 @@ type EmitCommand struct {
 	TenantID string
 	// IdempotencyKey, when set, dedupes retries.
 	IdempotencyKey string
-	// EmitterCNPJ is the MEI providing the service. Must equal the certificate
-	// holder (Modelo B invariant).
+	// EmitterCNPJ is the service provider. Must be the CNPJ the certificate was
+	// imported for (Modelo B invariant).
 	EmitterCNPJ string
 	Series      string
 	// Number is the DPS number; empty means "assign one" (WithSequencer).
@@ -147,6 +148,13 @@ type EmitCommand struct {
 	Regime SimplesNacional
 	// SimplesTaxRateBps is pTotTribSN in basis points; ME/EPP only.
 	SimplesTaxRateBps int
+	// EmitterRegistration, SpecialRegime, ISSRateBps, ApproxTaxes and IBSCBS:
+	// see NewDPSParams.
+	EmitterRegistration string
+	SpecialRegime       SpecialRegime
+	ISSRateBps          int
+	ApproxTaxes         *ApproxTaxes
+	IBSCBS              *IBSCBS
 	// EmitterMunicipalityCode is the emitting establishment's IBGE code
 	// (cLocEmi); empty means MunicipalityCode.
 	EmitterMunicipalityCode string
@@ -210,22 +218,9 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 		}()
 	}
 
-	chain, meta, err := e.certs.Get(ctx, cmd.CompanyID)
+	chain, meta, err := e.certificate(ctx, cmd.CompanyID, cmd.EmitterCNPJ, now)
 	if err != nil {
-		if errors.Is(err, custody.ErrCertNotFound) {
-			return Emission{}, ErrNoCertificate
-		}
 		return Emission{}, err
-	}
-	if len(chain) == 0 {
-		return Emission{}, ErrNoCertificate
-	}
-	if meta.IsExpired(now) {
-		return Emission{}, ErrCertExpired
-	}
-	// Modelo B core invariant: the DPS emitter must be the certificate holder.
-	if custody.HashCNPJ(cmd.EmitterCNPJ) != meta.CNPJHash {
-		return Emission{}, ErrEmitterMismatch
 	}
 
 	// An earlier attempt left without an answer: ask before sending anything.
@@ -269,6 +264,11 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 		ServiceCode:             cmd.ServiceCode,
 		Regime:                  cmd.Regime,
 		SimplesTaxRateBps:       cmd.SimplesTaxRateBps,
+		EmitterRegistration:     cmd.EmitterRegistration,
+		SpecialRegime:           cmd.SpecialRegime,
+		ISSRateBps:              cmd.ISSRateBps,
+		ApproxTaxes:             cmd.ApproxTaxes,
+		IBSCBS:                  cmd.IBSCBS,
 		EmitterMunicipalityCode: cmd.EmitterMunicipalityCode,
 		Tomador:                 cmd.Tomador,
 		MunicipalServiceCode:    cmd.MunicipalServiceCode,
@@ -276,6 +276,9 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 	})
 	if err != nil {
 		return Emission{}, err
+	}
+	if dps.IBSCBS != nil && e.layout != Layout102 {
+		return Emission{}, ErrLayoutUnsupported
 	}
 	dps.Layout = e.layout
 	if stale.DPSID != "" && !foreign {
@@ -392,6 +395,26 @@ func (e *Emitter) Emit(ctx context.Context, cmd EmitCommand) (em Emission, err e
 		return Emission{}, serr
 	}
 	return ok, nil
+}
+
+// certificate returns the custodied certificate to sign with for emitterCNPJ.
+func (e *Emitter) certificate(ctx context.Context, companyID, emitterCNPJ string, now time.Time) ([]*x509.Certificate, custody.A1Meta, error) {
+	chain, meta, err := e.certs.Get(ctx, companyID)
+	switch {
+	case errors.Is(err, custody.ErrCertNotFound):
+		return nil, meta, ErrNoCertificate
+	case err != nil:
+		return nil, meta, err
+	case len(chain) == 0:
+		return nil, meta, ErrNoCertificate
+	case meta.IsExpired(now):
+		return nil, meta, ErrCertExpired
+	// Modelo B core invariant: the DPS emitter must be the CNPJ the certificate
+	// was imported for.
+	case custody.HashCNPJ(emitterCNPJ) != meta.CNPJHash:
+		return nil, meta, ErrEmitterMismatch
+	}
+	return chain, meta, nil
 }
 
 func authorized(base Emission, r Receipt) Emission {
