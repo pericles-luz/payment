@@ -35,10 +35,12 @@ type NFSeCertImporter interface {
 
 // NFSeDeps are the NFS-e specific ports.
 type NFSeDeps struct {
-	Store    ports.NFSeStore
-	Certs    custody.CertStore
-	Signer   custody.FiscalSigner
-	ADN      nfse.Transmitter
+	Store  ports.NFSeStore
+	Certs  custody.CertStore
+	Signer custody.FiscalSigner
+	ADN    nfse.Transmitter
+	// Events registers cancellations; nil disables them.
+	Events   nfse.EventClient
 	Importer NFSeCertImporter
 	// Environment is the ADN tpAmb; zero means homologação (produção restrita).
 	Environment nfse.Environment
@@ -93,6 +95,11 @@ type EmitNFSeInput struct {
 	ValueCents              int64
 	Regime                  nfse.SimplesNacional
 	SimplesTaxRateBps       int
+	EmitterRegistration     string
+	SpecialRegime           nfse.SpecialRegime
+	ISSRateBps              int
+	ApproxTaxes             *nfse.ApproxTaxes
+	IBSCBS                  *nfse.IBSCBS
 	Tomador                 *nfse.Tomador
 	MunicipalServiceCode    string
 	NBSCode                 string
@@ -128,13 +135,7 @@ func (s *NFSeService) Emit(ctx context.Context, in EmitNFSeInput) (nfse.Emission
 	}
 
 	store := &billedNFSeStore{svc: s, tenantID: in.TenantID, accountID: in.AccountID, priceCents: price.PriceCents()}
-	emitter := nfse.NewEmitter(s.nd.Certs, s.nd.Signer, s.nd.ADN, store,
-		nfse.WithEnvironment(s.nd.Environment),
-		nfse.WithLayout(s.nd.Layout),
-		nfse.WithSequencer(s.nd.Store),
-		nfse.WithClock(s.clock.Now),
-	)
-	return emitter.Emit(ctx, nfse.EmitCommand{
+	return s.emitter(store).Emit(ctx, nfse.EmitCommand{
 		CompanyID:               custody.CompanyIDFor(in.TenantID, in.EmitterCNPJ),
 		TenantID:                in.TenantID,
 		IdempotencyKey:          in.IdempotencyKey,
@@ -147,11 +148,61 @@ func (s *NFSeService) Emit(ctx context.Context, in EmitNFSeInput) (nfse.Emission
 		ServiceCode:             in.ServiceCode,
 		Regime:                  in.Regime,
 		SimplesTaxRateBps:       in.SimplesTaxRateBps,
+		EmitterRegistration:     in.EmitterRegistration,
+		SpecialRegime:           in.SpecialRegime,
+		ISSRateBps:              in.ISSRateBps,
+		ApproxTaxes:             in.ApproxTaxes,
+		IBSCBS:                  in.IBSCBS,
 		EmitterMunicipalityCode: in.EmitterMunicipalityCode,
 		Tomador:                 in.Tomador,
 		MunicipalServiceCode:    in.MunicipalServiceCode,
 		NBSCode:                 in.NBSCode,
 	})
+}
+
+func (s *NFSeService) emitter(store nfse.Store) *nfse.Emitter {
+	return nfse.NewEmitter(s.nd.Certs, s.nd.Signer, s.nd.ADN, store,
+		nfse.WithEnvironment(s.nd.Environment),
+		nfse.WithLayout(s.nd.Layout),
+		nfse.WithSequencer(s.nd.Store),
+		nfse.WithClock(s.clock.Now),
+	)
+}
+
+// cancelTimeout bounds a cancellation, detached from the caller's context: the
+// event may be registered even if the client hangs up.
+const cancelTimeout = 90 * time.Second
+
+// Cancel registers the cancellation of an authorised NFS-e and returns the
+// updated emission. Repeating it is harmless: a cancelled emission is returned
+// as it is. It does not change the billing ledger, which counts emissions.
+func (s *NFSeService) Cancel(ctx context.Context, tenantID, id string, reason nfse.CancelReason, text string) (nfse.Emission, error) {
+	if s.nd.Events == nil {
+		return nfse.Emission{}, ErrNFSeCancelUnavailable
+	}
+	ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), cancelTimeout)
+	defer stop()
+	em, err := s.Get(ctx, tenantID, id)
+	if err != nil {
+		return nfse.Emission{}, err
+	}
+	if em.Status == nfse.StatusCancelled {
+		return em, nil
+	}
+	em, err = s.emitter(nil).Cancel(ctx, s.nd.Events, nfse.CancelCommand{
+		CompanyID: custody.CompanyIDFor(tenantID, em.EmitterCNPJ),
+		Emission:  em, Reason: reason, Text: text,
+	})
+	if err != nil {
+		return nfse.Emission{}, err
+	}
+	// On its own budget: the event is registered, whatever time it took.
+	saveCtx, stopSave := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stopSave()
+	if err := s.nd.Store.SaveNFSeEmission(saveCtx, em); err != nil {
+		return nfse.Emission{}, fmt.Errorf("save nfse cancellation: %w", err)
+	}
+	return em, nil
 }
 
 // Get returns a tenant-scoped emission (shared.ErrNotFound for another
@@ -168,10 +219,10 @@ func (s *NFSeService) DANFSe(ctx context.Context, tenantID, id string) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	if em.Status != nfse.StatusAuthorized || len(em.XML) == 0 {
+	if !em.Status.Issued() || len(em.XML) == 0 {
 		return nil, nfse.ErrDANFSeUnavailable
 	}
-	return danfse.Render(ctx, em.XML)
+	return danfse.Render(ctx, em.XML, em.Status == nfse.StatusCancelled)
 }
 
 // ImportCertificate custodies the tenant's A1 certificate for cnpj and
@@ -213,6 +264,9 @@ func (s *NFSeService) Certificate(ctx context.Context, tenantID, cnpj string) (c
 
 // ErrNFSeCertImportUnavailable is returned when no key custody is configured.
 var ErrNFSeCertImportUnavailable = errors.New("nfse: certificate import is not configured")
+
+// ErrNFSeCancelUnavailable is returned when no event client is configured.
+var ErrNFSeCancelUnavailable = errors.New("nfse: cancellation is not configured")
 
 // billedNFSeStore adapts ports.NFSeStore to nfse.Store for ONE emission
 // request, and is where counting happens: the save that first marks an

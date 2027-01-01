@@ -160,11 +160,7 @@ func (r adnResponse) businessItems() []nfse.BusinessErrorItem {
 //   - 2xx that is not JSON (e.g. an HTML error page) → *nfse.TransportError
 //   - connection/TLS/read failure → *nfse.TransportError
 func (c *Client) Transmit(ctx context.Context, companyID string, signedDPS []byte) (nfse.Receipt, error) {
-	httpClient := c.http
-	// When no client was injected, build a per-tenant mTLS transport.
-	if httpClient.Transport == nil {
-		httpClient = c.mtlsTransport(ctx, companyID)
-	}
+	httpClient := c.clientFor(ctx, companyID)
 
 	gz, err := gzipBytes(signedDPS)
 	if err != nil {
@@ -206,17 +202,8 @@ func (c *Client) Transmit(ctx context.Context, companyID string, signedDPS []byt
 		return nfse.Receipt{}, &nfse.TransportError{Op: "unmarshal", Err: err}
 	}
 
-	items := parsed.businessItems()
-	refused := resp.StatusCode >= 400 && resp.StatusCode < 500 && len(items) > 0 &&
-		resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests
-	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && !refused {
-		return nfse.Receipt{}, &nfse.TransportError{Op: "status", Err: fmt.Errorf("ADN failed (status %d): %v", resp.StatusCode, items)}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nfse.Receipt{}, &nfse.BusinessError{HTTPStatus: resp.StatusCode, Items: items}
-	}
-	if len(items) > 0 {
-		return nfse.Receipt{}, &nfse.BusinessError{HTTPStatus: resp.StatusCode, Items: items}
+	if err := answerError(resp.StatusCode, parsed.businessItems()); err != nil {
+		return nfse.Receipt{}, err
 	}
 	if parsed.ChaveAcesso == "" {
 		// A 2xx JSON with neither a chave nor an erros array is unusable — fail
@@ -245,10 +232,7 @@ func (c *Client) Find(ctx context.Context, companyID, dpsID string) (nfse.Receip
 	if !dpsIDRe.MatchString(dpsID) {
 		return nfse.Receipt{}, &nfse.TransportError{Op: "find_dps", Err: fmt.Errorf("malformed DPS id")}
 	}
-	httpClient := c.http
-	if httpClient.Transport == nil {
-		httpClient = c.mtlsTransport(ctx, companyID)
-	}
+	httpClient := c.clientFor(ctx, companyID)
 	var dps adnResponse
 	status, err := getJSON(ctx, httpClient, c.baseURL+"/dps/"+strings.TrimPrefix(dpsID, "DPS"), &dps)
 	if err != nil {
@@ -272,11 +256,102 @@ func (c *Client) Find(ctx context.Context, companyID, dpsID string) (nfse.Receip
 	return nfse.Receipt{ChaveAcesso: dps.ChaveAcesso, NFSeNumber: nfseNumberFromXML(nfseXML), XML: nfseXML}, nil
 }
 
+// eventResponse covers POST /nfse/{chave}/eventos and its GET by type and
+// sequence: the event document, or the errors.
+type eventResponse struct {
+	EventXMLGZipB64 string `json:"eventoXmlGZipB64"`
+	adnResponse
+}
+
+// SendEvent implements nfse.EventClient: POST /nfse/{chaveAcesso}/eventos. The
+// errors follow Transmit's mapping.
+func (c *Client) SendEvent(ctx context.Context, companyID, chaveAcesso string, signedRequest []byte) ([]byte, error) {
+	if !chaveRe.MatchString(chaveAcesso) {
+		return nil, &nfse.TransportError{Op: "send_event", Err: fmt.Errorf("malformed access key")}
+	}
+	gz, err := gzipBytes(signedRequest)
+	if err != nil {
+		return nil, &nfse.TransportError{Op: "gzip", Err: err}
+	}
+	body, err := json.Marshal(map[string]string{"pedidoRegistroEventoXmlGZipB64": base64.StdEncoding.EncodeToString(gz)})
+	if err != nil {
+		return nil, &nfse.TransportError{Op: "marshal", Err: err}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/nfse/"+chaveAcesso+"/eventos", bytes.NewReader(body))
+	if err != nil {
+		return nil, &nfse.TransportError{Op: "build_request", Err: err}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	var out eventResponse
+	status, err := doJSON(c.clientFor(ctx, companyID), req, &out)
+	if err != nil {
+		return nil, err
+	}
+	items := out.businessItems()
+	if err := answerError(status, items); err != nil {
+		return nil, err
+	}
+	event, err := gunzipB64(out.EventXMLGZipB64)
+	if err != nil {
+		return nil, nil // registered: losing its copy is not a failure
+	}
+	return event, nil
+}
+
+// FindEvent implements nfse.EventClient. Only a JSON 404 is nfse.ErrNotFound.
+func (c *Client) FindEvent(ctx context.Context, companyID, chaveAcesso, eventType string) ([]byte, error) {
+	if !chaveRe.MatchString(chaveAcesso) {
+		return nil, &nfse.TransportError{Op: "find_event", Err: fmt.Errorf("malformed access key")}
+	}
+	var out eventResponse
+	status, err := getJSON(ctx, c.clientFor(ctx, companyID), c.baseURL+"/nfse/"+chaveAcesso+"/eventos/"+eventType+"/1", &out)
+	if err != nil {
+		return nil, err
+	}
+	if status == http.StatusNotFound {
+		return nil, nfse.ErrNotFound
+	}
+	event, err := gunzipB64(out.EventXMLGZipB64)
+	if status != http.StatusOK || err != nil || len(event) == 0 {
+		return nil, &nfse.TransportError{Op: "find_event", Err: fmt.Errorf("no document (status %d)", status)}
+	}
+	return event, nil
+}
+
+// clientFor is the injected HTTP client, or one presenting companyID's
+// certificate.
+func (c *Client) clientFor(ctx context.Context, companyID string) *http.Client {
+	if c.http.Transport == nil {
+		return c.mtlsTransport(ctx, companyID)
+	}
+	return c.http
+}
+
+// answerError maps an answer that is not a success: a refusal (4xx with items,
+// or items in a 2xx) is a *nfse.BusinessError, anything else says nothing about
+// the document and is a *nfse.TransportError.
+func answerError(status int, items []nfse.BusinessErrorItem) error {
+	ok := status >= 200 && status < 300
+	refused := status >= 400 && status < 500 && len(items) > 0 &&
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+	switch {
+	case refused, ok && len(items) > 0:
+		return &nfse.BusinessError{HTTPStatus: status, Items: items}
+	case !ok:
+		return &nfse.TransportError{Op: "status", Err: fmt.Errorf("ADN failed (status %d): %v", status, items)}
+	}
+	return nil
+}
+
 func getJSON(ctx context.Context, hc *http.Client, url string, out any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, &nfse.TransportError{Op: "build_request", Err: err}
 	}
+	return doJSON(hc, req, out)
+}
+
+func doJSON(hc *http.Client, req *http.Request, out any) (int, error) {
 	req.Header.Set("Accept", "application/json")
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -296,8 +371,8 @@ func getJSON(ctx context.Context, hc *http.Client, url string, out any) (int, er
 // which allows letters in the CNPJ and in the random code (TSChaveNFSe).
 var chaveRe = regexp.MustCompile(`^[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]$`)
 
-// dpsIDRe is TSIdDPS: "DPS" + 42 digits.
-var dpsIDRe = regexp.MustCompile(`^DPS[0-9]{42}$`)
+// dpsIDRe is TSIdDPS for a CNPJ emitter, whose registration may carry letters.
+var dpsIDRe = regexp.MustCompile(`^DPS[0-9]{7}2[0-9A-Z]{14}[0-9]{20}$`)
 
 func gzipBytes(b []byte) ([]byte, error) {
 	var buf bytes.Buffer

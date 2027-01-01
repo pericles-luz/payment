@@ -3,13 +3,14 @@ package nfse
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 // Domain sentinels. All are fail-closed and match with errors.Is so callers
 // (the HTTP boundary) can branch without string matching.
 var (
-	// ErrEmptyEmitter is returned when the emitter CNPJ is missing.
+	// ErrEmptyEmitter is returned when the emitter CNPJ is missing or malformed.
 	ErrEmptyEmitter = errors.New("nfse: emitter cnpj required")
 	// ErrEmitterMismatch is the core Modelo B invariant: the DPS emitter must be
 	// the holder of the custodied certificate. Signing a DPS whose emitter is
@@ -43,12 +44,33 @@ var (
 	ErrNoNumber = errors.New("nfse: DPS number required (no sequencer configured)")
 	// ErrInvalidNBS is returned when cNBS is not 9 digits.
 	ErrInvalidNBS = errors.New("nfse: NBS code (cNBS) must be 9 digits")
-	// ErrInvalidRegime is returned for a regime other than MEI or ME/EPP.
-	ErrInvalidRegime = errors.New("nfse: regime must be MEI or Simples Nacional ME/EPP")
+	// ErrInvalidRegime is returned for an unknown Simples Nacional situation.
+	ErrInvalidRegime = errors.New("nfse: regime must be MEI, Simples Nacional ME/EPP or não optante")
+	// ErrInvalidSpecialRegime is returned for an unknown special ISS regime, or
+	// for one given by an optante of the Simples (E0174, E0175).
+	ErrInvalidSpecialRegime = errors.New("nfse: special regime is unknown or not allowed for this regime")
+	// ErrInvalidISSRate is returned for an ISS rate above 5%, or given by who
+	// may not inform it.
+	ErrInvalidISSRate = errors.New("nfse: ISS rate must be up to 5% and is only for não optante without special regime")
+	// ErrInvalidApproxTaxes is returned when a não optante gives no approximate
+	// tax burden, or when an optante does.
+	ErrInvalidApproxTaxes = errors.New("nfse: approximate taxes are required for não optante (0%-100%) and not allowed otherwise")
+	// ErrInvalidIBSCBS is returned when the IBS/CBS classification is missing for
+	// a não optante, malformed, or used with a DPS layout before 1.02.
+	ErrInvalidIBSCBS = errors.New("nfse: invalid IBS/CBS classification")
+	// ErrInvalidRegistration is returned for a municipal registration over 15
+	// characters.
+	ErrInvalidRegistration = errors.New("nfse: municipal registration must have up to 15 characters")
+	// ErrNotCancellable is returned for the cancellation of an emission that is
+	// not an authorised NFS-e.
+	ErrNotCancellable = errors.New("nfse: only an authorised NFS-e can be cancelled")
+	// ErrInvalidCancelReason is returned for an unknown reason code or a text
+	// outside 15-255 characters.
+	ErrInvalidCancelReason = errors.New("nfse: cancellation needs a known reason code and a text of 15 to 255 characters")
 	// ErrInvalidSimplesTaxRate is returned when the approximate Simples tax
 	// rate (pTotTribSN) is missing or out of range for an ME/EPP, or given
-	// for an MEI (the Sefin forbids it, E0710).
-	ErrInvalidSimplesTaxRate = errors.New("nfse: simples tax rate is required for ME/EPP (0.01%-99.99%) and not allowed for MEI")
+	// for any other regime (the Sefin forbids it, E0710 and E0713).
+	ErrInvalidSimplesTaxRate = errors.New("nfse: simples tax rate is required for ME/EPP (0.01%-99.99%) and not allowed otherwise")
 	// ErrNotFound is returned by Store.GetByID when no emission matches.
 	ErrNotFound = errors.New("nfse: emission not found")
 	// ErrNoCertificate is returned when the tenant has no A1 certificate on
@@ -90,9 +112,12 @@ type BusinessErrorItem struct {
 // duplicateDPSCode is the Sefin's "an NFS-e already exists for this DPS".
 const duplicateDPSCode = "E0014"
 
-func (e *BusinessError) duplicate() bool {
+func (e *BusinessError) duplicate() bool { return e.has(duplicateDPSCode) }
+
+// has reports whether the ADN answered with any of codes.
+func (e *BusinessError) has(codes ...string) bool {
 	for _, it := range e.Items {
-		if it.Code == duplicateDPSCode {
+		if slices.Contains(codes, it.Code) {
 			return true
 		}
 	}

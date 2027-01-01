@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"software.sslmate.com/src/go-pkcs12"
@@ -34,7 +35,7 @@ var (
 	ErrPFXTooLarge      = errors.New("a1import: certificate file is too large")
 	ErrWrongPassword    = errors.New("a1import: wrong certificate password")
 	ErrInvalidPFX       = errors.New("a1import: file is not a valid PKCS#12 (.pfx/.p12) certificate")
-	ErrNoCNPJ           = errors.New("a1import: certificate carries no CNPJ (not an ICP-Brasil e-CNPJ)")
+	ErrNoCNPJ           = errors.New("a1import: certificate is neither an ICP-Brasil e-CNPJ nor an e-CPF")
 	ErrCNPJMismatch     = errors.New("a1import: certificate CNPJ differs from the informed CNPJ")
 	ErrCertNotYetValid  = errors.New("a1import: certificate is not valid yet")
 	ErrNotSigningCert   = errors.New("a1import: certificate is not allowed to sign (no digitalSignature key usage)")
@@ -56,7 +57,8 @@ type KeyCustody interface {
 type Result struct {
 	// CompanyID is the custody id (custody.CompanyIDFor(tenant, CNPJ)).
 	CompanyID string
-	// CNPJ is the holder CNPJ read from the certificate (digits).
+	// CNPJ is the CNPJ the certificate signs for: read from an e-CNPJ, or the
+	// informed one for an e-CPF.
 	CNPJ string
 	// Meta is what the CertStore persisted (serial, expiry, subject).
 	Meta custody.A1Meta
@@ -100,6 +102,11 @@ func New(keys KeyCustody, certs custody.CertStore, opts ...Option) *Importer {
 // Import validates pfx and puts it into custody for tenantID. expectedCNPJ is
 // optional; when given it must equal the certificate holder, so a client
 // cannot attach another company's certificate to the CNPJ it claims to be.
+//
+// An e-CPF carries no CNPJ, so it is accepted only with expectedCNPJ. Whether
+// its holder answers for that CNPJ is checked by the Sefin on every document
+// (rule E0718: MEI owner, legal representative or attorney); this package has no
+// way to know it.
 //
 // Order: decode → validate (RSA, validity window, signing usage, ICP-Brasil
 // chain, CNPJ, not older than the certificate on file) → import the key into
@@ -147,16 +154,25 @@ func (i *Importer) Import(ctx context.Context, tenantID string, pfx []byte, pass
 	if err != nil {
 		return Result{}, err
 	}
+	expectedCNPJ = custody.NormalizeCNPJ(expectedCNPJ)
 	cnpj, ok := CNPJFromCert(leaf)
-	if !ok {
+	person := !ok && expectedCNPJ != "" && isPersonCert(leaf)
+	switch {
+	case person:
+		cnpj = expectedCNPJ
+	case !ok:
 		return Result{}, ErrNoCNPJ
-	}
-	if expectedCNPJ != "" && digits(expectedCNPJ) != cnpj {
+	case expectedCNPJ != "" && expectedCNPJ != cnpj:
 		return Result{}, ErrCNPJMismatch
 	}
 
 	companyID := custody.CompanyIDFor(tenantID, cnpj)
 	meta := custody.A1MetaFromLeaf(leaf, cnpj)
+	if person {
+		// The Common Name of an e-CPF is "NAME:CPF"; the metadata never
+		// carries the raw document.
+		meta.Subject, _, _ = strings.Cut(meta.Subject, ":")
+	}
 	var retire string
 	switch _, current, err := i.certs.Get(ctx, companyID); {
 	case errors.Is(err, custody.ErrCertNotFound):

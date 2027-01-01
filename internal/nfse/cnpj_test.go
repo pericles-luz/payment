@@ -11,6 +11,10 @@ func TestValidCNPJ(t *testing.T) {
 		"11111111111111":     false,
 		"5715194400018":      false,
 		"":                   false,
+		"12.ABC.345/01DE-35": true, // the Receita's own example
+		"12abc34501de35":     true,
+		"12ABC34501DE36":     false,
+		"12ABC34501DEA5":     false, // check digits are always numeric
 	}
 	for in, want := range cases {
 		if got := ValidCNPJ(in); got != want {

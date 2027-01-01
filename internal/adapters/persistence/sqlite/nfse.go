@@ -14,7 +14,7 @@ import (
 	"github.com/ia-dev-sindireceita/payment/internal/ports"
 )
 
-// This file persists the NFS-e emitter state (migration 0020): emission records
+// This file persists the NFS-e emitter state (migrations 0020 and 0021): emission records
 // (nfse_emissions), the DPS numbering (nfse_dps_sequences) and the PUBLIC side
 // of the A1 certificates (nfse_a1_certs). The private keys never reach this
 // database — they are non-exportable keys behind custody.FiscalSigner.
@@ -28,7 +28,7 @@ var (
 
 const nfseEmissionColumns = `id, tenant_id, idempotency_key, emitter_cnpj, competencia_year, competencia_month, competencia_day,
 	service_value_cents, series, number, tomador_doc, tomador_nome, status, chave_acesso, nfse_number,
-	dps_id, rejection_code, rejection_message, nfse_xml, created_at`
+	dps_id, rejection_code, rejection_message, nfse_xml, cancelled_at, cancel_reason, cancel_xml, created_at`
 
 // SaveNFSeEmission upserts an emission keyed by id. The danfse_pdf column
 // is unused since the PDF is rendered from the XML. A clash on the (tenant, idempotency key) index with a
@@ -37,7 +37,7 @@ func (r repo) SaveNFSeEmission(ctx context.Context, e nfse.Emission) error {
 	now := time.Now().UTC().Format(tsLayout)
 	_, err := r.q.ExecContext(ctx,
 		`INSERT INTO nfse_emissions (`+nfseEmissionColumns+`, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		    emitter_cnpj = excluded.emitter_cnpj, competencia_year = excluded.competencia_year,
 		    competencia_month = excluded.competencia_month, competencia_day = excluded.competencia_day,
@@ -47,7 +47,8 @@ func (r repo) SaveNFSeEmission(ctx context.Context, e nfse.Emission) error {
 		    status = excluded.status, chave_acesso = excluded.chave_acesso,
 		    nfse_number = excluded.nfse_number, dps_id = excluded.dps_id,
 		    rejection_code = excluded.rejection_code, rejection_message = excluded.rejection_message,
-		    nfse_xml = excluded.nfse_xml, updated_at = excluded.updated_at`,
+		    nfse_xml = excluded.nfse_xml, cancelled_at = excluded.cancelled_at,
+		    cancel_reason = excluded.cancel_reason, cancel_xml = excluded.cancel_xml, updated_at = excluded.updated_at`,
 		nfseEmissionArgs(e, now)...)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -63,9 +64,17 @@ func nfseEmissionArgs(e nfse.Emission, now string) []any {
 	if len(e.XML) > 0 {
 		xml = e.XML
 	}
+	var cancelXML any
+	if len(e.CancelXML) > 0 {
+		cancelXML = e.CancelXML
+	}
+	cancelledAt := ""
+	if !e.CancelledAt.IsZero() {
+		cancelledAt = e.CancelledAt.UTC().Format(tsLayout)
+	}
 	return []any{e.ID, e.TenantID, e.IdempotencyKey, e.EmitterCNPJ, e.Competencia.Year, e.Competencia.Month, e.Competencia.Day,
 		e.ServiceValueCents, e.Series, e.Number, e.TomadorDocument, e.TomadorName, string(e.Status),
-		e.ChaveAcesso, e.NFSeNumber, e.DPSID, e.RejectionCode, e.RejectionMessage, xml,
+		e.ChaveAcesso, e.NFSeNumber, e.DPSID, e.RejectionCode, e.RejectionMessage, xml, cancelledAt, e.CancelReason, cancelXML,
 		e.CreatedAt.UTC().Format(tsLayout), now}
 }
 
@@ -86,11 +95,11 @@ func (s *Store) FindNFSeEmissionByIdempotencyKey(ctx context.Context, tenantID, 
 
 func scanNFSeEmission(row *sql.Row) (nfse.Emission, error) {
 	var e nfse.Emission
-	var status, createdAt string
+	var status, createdAt, cancelledAt string
 	var xml []byte
 	if err := row.Scan(&e.ID, &e.TenantID, &e.IdempotencyKey, &e.EmitterCNPJ, &e.Competencia.Year,
 		&e.Competencia.Month, &e.Competencia.Day, &e.ServiceValueCents, &e.Series, &e.Number, &e.TomadorDocument, &e.TomadorName,
-		&status, &e.ChaveAcesso, &e.NFSeNumber, &e.DPSID, &e.RejectionCode, &e.RejectionMessage, &xml,
+		&status, &e.ChaveAcesso, &e.NFSeNumber, &e.DPSID, &e.RejectionCode, &e.RejectionMessage, &xml, &cancelledAt, &e.CancelReason, &e.CancelXML,
 		&createdAt); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nfse.Emission{}, shared.ErrNotFound
@@ -99,6 +108,9 @@ func scanNFSeEmission(row *sql.Row) (nfse.Emission, error) {
 	}
 	e.Status = nfse.Status(status)
 	e.CreatedAt = parseTime(createdAt)
+	if cancelledAt != "" {
+		e.CancelledAt = parseTime(cancelledAt)
+	}
 	if len(xml) > 0 {
 		e.XML = xml
 	}
@@ -121,7 +133,7 @@ func (s *Store) ReserveNFSeEmission(ctx context.Context, p nfse.Emission, staleB
 	insert := func() (bool, error) {
 		res, err := tx.ExecContext(ctx,
 			`INSERT INTO nfse_emissions (`+nfseEmissionColumns+`, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING`,
 			nfseEmissionArgs(p, time.Now().UTC().Format(tsLayout))...)
 		if err != nil {

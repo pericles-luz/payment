@@ -37,7 +37,7 @@ func TestNewDPSRegimes(t *testing.T) {
 		{"ME/EPP with rate", SimplesMEEPP, 600, nil},
 		{"ME/EPP without rate (E0712)", SimplesMEEPP, 0, ErrInvalidSimplesTaxRate},
 		{"ME/EPP rate out of TSDec2V2", SimplesMEEPP, 10000, ErrInvalidSimplesTaxRate},
-		{"não optante is out of scope", 1, 0, ErrInvalidRegime},
+		{"unknown regime", 4, 0, ErrInvalidRegime},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d, err := NewDPS(regimeParams(tc.regime, tc.rateBps))
@@ -146,5 +146,106 @@ func TestDhEmiBackdated(t *testing.T) {
 	inf, _ := marshalInfDPS(d)
 	if !strings.Contains(string(inf), "<dhEmi>2026-10-05T08:59:00-03:00</dhEmi>") {
 		t.Errorf("dhEmi not backdated to Brasília time: %s", inf)
+	}
+}
+
+func noneParams() NewDPSParams {
+	p := regimeParams(SimplesNone, 0)
+	p.NBSCode = "1.1301.10.00"
+	p.ApproxTaxes = &ApproxTaxes{FederalBps: 1345, MunicipalBps: 500}
+	p.IBSCBS = &IBSCBS{Classification: "200052", OperationCode: "100301"}
+	return p
+}
+
+func TestNewDPSNaoOptante(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mut  func(*NewDPSParams)
+		want error
+	}{
+		{"complete", func(*NewDPSParams) {}, nil},
+		{"lettered CNPJ", func(p *NewDPSParams) { p.EmitterCNPJ = "12.abc.345/01de-35" }, nil},
+		{"with ISS rate", func(p *NewDPSParams) { p.ISSRateBps = 500 }, nil},
+		{"autônomo", func(p *NewDPSParams) { p.SpecialRegime = SpecialAutonomous }, nil},
+		{"untaxed operation has no cIndOp", func(p *NewDPSParams) { p.IBSCBS = &IBSCBS{Classification: "410999"} }, nil},
+		{"no approximate taxes (E0713)", func(p *NewDPSParams) { p.ApproxTaxes = nil }, ErrInvalidApproxTaxes},
+		{"approximate taxes over 100%", func(p *NewDPSParams) { p.ApproxTaxes = &ApproxTaxes{StateBps: 10001} }, ErrInvalidApproxTaxes},
+		{"no IBS/CBS (E0855)", func(p *NewDPSParams) { p.IBSCBS = nil }, ErrInvalidIBSCBS},
+		{"malformed classification", func(p *NewDPSParams) { p.IBSCBS = &IBSCBS{Classification: "52"} }, ErrInvalidIBSCBS},
+		{"malformed operation code", func(p *NewDPSParams) { p.IBSCBS = &IBSCBS{Classification: "000001", OperationCode: "1"} }, ErrInvalidIBSCBS},
+		{"IBS/CBS without NBS (E0322)", func(p *NewDPSParams) { p.NBSCode = "" }, ErrInvalidNBS},
+		{"Simples rate", func(p *NewDPSParams) { p.SimplesTaxRateBps = 600 }, ErrInvalidSimplesTaxRate},
+		{"ISS over 5% (E0595)", func(p *NewDPSParams) { p.ISSRateBps = 501 }, ErrInvalidISSRate},
+		{"ISS rate with special regime (E0604)", func(p *NewDPSParams) { p.ISSRateBps, p.SpecialRegime = 200, SpecialAutonomous }, ErrInvalidISSRate},
+		{"unknown special regime", func(p *NewDPSParams) { p.SpecialRegime = 7 }, ErrInvalidSpecialRegime},
+		{"registration too long", func(p *NewDPSParams) { p.EmitterRegistration = "1234567890123456" }, ErrInvalidRegistration},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := noneParams()
+			tc.mut(&p)
+			if _, err := NewDPS(p); !errors.Is(err, tc.want) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestNewDPSOptanteRefusesNaoOptanteFields: the optantes have neither special
+// regime, ISS rate nor approximate taxes by sphere.
+func TestNewDPSOptanteRefusesNaoOptanteFields(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mut  func(*NewDPSParams)
+		want error
+	}{
+		"special regime": {func(p *NewDPSParams) { p.SpecialRegime = SpecialAutonomous }, ErrInvalidSpecialRegime},
+		"ISS rate":       {func(p *NewDPSParams) { p.ISSRateBps = 200 }, ErrInvalidISSRate},
+		"approx taxes":   {func(p *NewDPSParams) { p.ApproxTaxes = &ApproxTaxes{} }, ErrInvalidApproxTaxes},
+		"IBS/CBS with NBS is allowed": {func(p *NewDPSParams) {
+			p.NBSCode, p.IBSCBS = "111062000", &IBSCBS{Classification: "000001", OperationCode: "100301"}
+		}, nil},
+	} {
+		p := regimeParams(SimplesMEEPP, 600)
+		tc.mut(&p)
+		if _, err := NewDPS(p); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
+		}
+	}
+}
+
+func TestMarshalInfDPSNaoOptante(t *testing.T) {
+	p := noneParams()
+	p.EmitterCNPJ = "12.ABC.345/01DE-35"
+	p.EmitterRegistration = " 123/45 "
+	p.ISSRateBps = 200
+	d, err := NewDPS(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Layout = Layout102
+	raw, id := marshalInfDPS(d)
+	xml := string(raw)
+	if id != "DPS2507507212ABC34501DE3500001000000000000042" {
+		t.Errorf("id = %s", id)
+	}
+	for _, w := range []string{
+		"<prest><CNPJ>12ABC34501DE35</CNPJ><IM>123/45</IM><regTrib><opSimpNac>1</opSimpNac><regEspTrib>0</regEspTrib></regTrib></prest>",
+		"<tpRetISSQN>1</tpRetISSQN><pAliq>2.00</pAliq></tribMun>",
+		"<totTrib><pTotTrib><pTotTribFed>13.45</pTotTribFed><pTotTribEst>0.00</pTotTribEst><pTotTribMun>5.00</pTotTribMun></pTotTrib></totTrib>",
+		"</valores><IBSCBS><cIndOp>100301</cIndOp><valores><trib><CST>200</CST><cClassTrib>200052</cClassTrib></trib></valores></IBSCBS></infDPS>",
+	} {
+		if !strings.Contains(xml, w) {
+			t.Errorf("missing %s\nin %s", w, xml)
+		}
+	}
+	for _, n := range []string{"regApTribSN", "indTotTrib", "pTotTribSN"} {
+		if strings.Contains(xml, n) {
+			t.Errorf("must not contain %s", n)
+		}
+	}
+	d.IBSCBS = &IBSCBS{Classification: "410999"}
+	d.SpecialRegime, d.ISSRateBps = SpecialAutonomous, 0
+	raw, _ = marshalInfDPS(d)
+	if xml := string(raw); strings.Contains(xml, "cIndOp") || strings.Contains(xml, "pAliq") || !strings.Contains(xml, "<regEspTrib>5</regEspTrib>") {
+		t.Errorf("untaxed autônomo: %s", xml)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ia-dev-sindireceita/payment/internal/nfse/custody"
 )
 
 // minCompetenciaYear is the earliest competência the ADN accepts. The NFS-e
@@ -58,13 +60,13 @@ func CompetenciaOn(t time.Time) Competencia {
 }
 
 // DPS is the Declaração de Prestação de Serviços aggregate — the fiscal
-// document a MEI emits per service. It is validated on construction so an
+// document the provider emits per service. It is validated on construction so an
 // invalid DPS can never be marshalled or signed. It is pure data: no transport,
 // storage, or crypto concerns leak in here.
 type DPS struct {
-	// EmitterCNPJ is the 14-digit CNPJ of the MEI providing the service. Modelo
-	// B requires it to equal the custodied certificate's holder (enforced by
-	// the Emitter service, not here — the aggregate only knows its own value).
+	// EmitterCNPJ is the normalised CNPJ of the service provider. Modelo B
+	// requires it to be the CNPJ the custodied certificate was imported for
+	// (enforced by the Emitter service, not here).
 	EmitterCNPJ string
 	// Series / Number identify the DPS within the emitter's sequence.
 	Series string
@@ -92,8 +94,23 @@ type DPS struct {
 	// ServiceCode is the national taxation code of the service (cTribNac,
 	// 6 digits: LC 116 item + subitem + desdobro, e.g. 010501).
 	ServiceCode string
+	// EmitterRegistration is the município's registration of the emitter (IM);
+	// empty omits it. The Sefin demands it when the emitter is in the
+	// município's CNC (E0116) and refuses it otherwise (E0120).
+	EmitterRegistration string
 	// Regime is the emitter's Simples Nacional situation (opSimpNac).
 	Regime SimplesNacional
+	// SpecialRegime is the município's special ISS regime (regEspTrib).
+	SpecialRegime SpecialRegime
+	// ISSRateBps is pAliq in basis points; zero omits it. Only a não optante
+	// informs it, and only where the município's agreement is not active
+	// (E0617/E0619).
+	ISSRateBps int
+	// ApproxTaxes is pTotTrib, mandatory for a não optante (E0713 forbids it
+	// the "not informed" indicator) and nil otherwise.
+	ApproxTaxes *ApproxTaxes
+	// IBSCBS is the IBS/CBS group; nil omits it.
+	IBSCBS *IBSCBS
 	// SimplesTaxRateBps is pTotTribSN — the approximate total tax rate of the
 	// company's Simples Nacional bracket, in basis points (600 = 6,00%).
 	// Required for ME/EPP (E0712 forbids indTotTrib), forbidden for MEI
@@ -120,15 +137,16 @@ type Tomador struct {
 const (
 	maxTomadorName  = 300 // TSRazaoSocial
 	maxTomadorEmail = 80  // TSEmail
+	maxRegistration = 15  // TSInscMun
 )
 
-// normalize validates t and returns a copy with the document reduced to
-// digits and the text fields trimmed.
+// normalize validates t and returns a copy with the document stripped of
+// punctuation and the text fields trimmed.
 func (t Tomador) normalize() (Tomador, error) {
-	doc := onlyDigits(t.Document)
+	doc := custody.NormalizeCNPJ(t.Document)
 	name := strings.TrimSpace(t.Name)
 	email := strings.TrimSpace(t.Email)
-	if (len(doc) != 11 && len(doc) != 14) || name == "" || len([]rune(name)) > maxTomadorName ||
+	if (!cpfShapeRe.MatchString(doc) && !cnpjShapeRe.MatchString(doc)) || name == "" || len([]rune(name)) > maxTomadorName ||
 		len(email) > maxTomadorEmail || (email != "" && !strings.Contains(email, "@")) {
 		return Tomador{}, ErrInvalidTomador
 	}
@@ -136,17 +154,68 @@ func (t Tomador) normalize() (Tomador, error) {
 }
 
 // SimplesNacional is the emitter's situation in the Simples Nacional
-// (DPS prest/regTrib/opSimpNac). The product emits for the two Simples
-// regimes; a não optante (opSimpNac=1) is out of scope and rejected.
+// (DPS prest/regTrib/opSimpNac).
 type SimplesNacional int
 
 const (
+	// SimplesNone is opSimpNac=1, não optante: a company outside the Simples
+	// (Lucro Presumido, Lucro Real) or a natural person with a CNPJ (natureza
+	// jurídica 413-8).
+	SimplesNone SimplesNacional = 1
 	// SimplesMEI is opSimpNac=2, the default.
 	SimplesMEI SimplesNacional = 2
 	// SimplesMEEPP is opSimpNac=3, micro or small company in the Simples,
 	// with taxes collected through the Simples (regApTribSN=1).
 	SimplesMEEPP SimplesNacional = 3
 )
+
+// SpecialRegime is the município's special ISS regime (regEspTrib).
+type SpecialRegime int
+
+const (
+	// SpecialNone is regEspTrib=0, the default.
+	SpecialNone SpecialRegime = 0
+	// SpecialAutonomous is regEspTrib=5, profissional autônomo (fixed ISS). The
+	// município must have the provider registered as such (E0176).
+	SpecialAutonomous SpecialRegime = 5
+	// SpecialProfessionals is regEspTrib=6, sociedade de profissionais.
+	SpecialProfessionals SpecialRegime = 6
+)
+
+// ApproxTaxes is the approximate tax burden printed on the note (pTotTrib, Lei
+// 12.741/2012), in basis points of the service value.
+type ApproxTaxes struct {
+	FederalBps   int
+	StateBps     int
+	MunicipalBps int
+}
+
+func (a ApproxTaxes) valid() bool {
+	for _, bps := range []int{a.FederalBps, a.StateBps, a.MunicipalBps} {
+		if bps < 0 || bps > 10000 {
+			return false
+		}
+	}
+	return true
+}
+
+// IBSCBS classifies the operation for IBS and CBS. The government computes the
+// amounts from it; the DPS carries none.
+type IBSCBS struct {
+	// Classification is cClassTrib (6 digits). Its first three are the CST.
+	Classification string
+	// OperationCode is cIndOp (6 digits). It must be absent when the
+	// classification is not taxed (E0859) and present when it is (E0860).
+	OperationCode string
+}
+
+func (i IBSCBS) valid() bool {
+	return serviceCodeRe.MatchString(i.Classification) &&
+		(i.OperationCode == "" || serviceCodeRe.MatchString(i.OperationCode))
+}
+
+// maxISSRateBps is the legal ceiling of the ISS, 5% (E0595).
+const maxISSRateBps = 500
 
 // maxSimplesTaxRateBps keeps pTotTribSN inside TSDec2V2 (< 100,00%).
 const maxSimplesTaxRateBps = 9999
@@ -162,6 +231,8 @@ var (
 	serviceCodeRe = regexp.MustCompile(`^[0-9]{6}$`)
 	tribMunRe     = regexp.MustCompile(`^[0-9]{3}$`)
 	nbsRe         = regexp.MustCompile(`^[0-9]{9}$`)
+	cpfShapeRe    = regexp.MustCompile(`^[0-9]{11}$`)
+	cnpjShapeRe   = regexp.MustCompile(`^[0-9A-Z]{12}[0-9]{2}$`)
 )
 
 // Layout is the version of the DPS schema. The Sefin accepts exactly one per
@@ -213,8 +284,17 @@ type NewDPSParams struct {
 	ServiceCode             string
 	// Regime defaults to SimplesMEI.
 	Regime SimplesNacional
-	// SimplesTaxRateBps is required for ME/EPP and must be zero for MEI.
+	// SimplesTaxRateBps is required for ME/EPP and must be zero otherwise.
 	SimplesTaxRateBps int
+	// EmitterRegistration (IM) is optional.
+	EmitterRegistration string
+	// SpecialRegime, ISSRateBps and ApproxTaxes are for a não optante only, which
+	// requires ApproxTaxes and IBSCBS.
+	SpecialRegime SpecialRegime
+	ISSRateBps    int
+	ApproxTaxes   *ApproxTaxes
+	// IBSCBS requires NBSCode (E0322).
+	IBSCBS *IBSCBS
 	// Tomador is optional.
 	Tomador *Tomador
 	// MunicipalServiceCode (cTribMun, 3 digits) and NBSCode (cNBS, 9 digits)
@@ -233,8 +313,8 @@ func NewDPS(p NewDPSParams) (*DPS, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	emitter := onlyDigits(p.EmitterCNPJ)
-	if emitter == "" {
+	emitter := custody.NormalizeCNPJ(p.EmitterCNPJ)
+	if !cnpjShapeRe.MatchString(emitter) {
 		return nil, ErrEmptyEmitter
 	}
 	if !p.Competencia.valid(now) {
@@ -276,8 +356,39 @@ func NewDPS(p NewDPSParams) (*DPS, error) {
 		if p.SimplesTaxRateBps <= 0 || p.SimplesTaxRateBps > maxSimplesTaxRateBps {
 			return nil, ErrInvalidSimplesTaxRate
 		}
+	case SimplesNone:
+		if p.SimplesTaxRateBps != 0 {
+			return nil, ErrInvalidSimplesTaxRate
+		}
+		if p.ApproxTaxes == nil || !p.ApproxTaxes.valid() {
+			return nil, ErrInvalidApproxTaxes
+		}
+		if p.IBSCBS == nil { // mandatory since 01/10/2026 (E0855)
+			return nil, ErrInvalidIBSCBS
+		}
 	default:
 		return nil, ErrInvalidRegime
+	}
+	switch p.SpecialRegime {
+	case SpecialNone, SpecialAutonomous, SpecialProfessionals:
+	default:
+		return nil, ErrInvalidSpecialRegime
+	}
+	if regime != SimplesNone {
+		if p.SpecialRegime != SpecialNone { // E0174, E0175
+			return nil, ErrInvalidSpecialRegime
+		}
+		if p.ApproxTaxes != nil {
+			return nil, ErrInvalidApproxTaxes
+		}
+	}
+	if p.ISSRateBps < 0 || p.ISSRateBps > maxISSRateBps ||
+		(p.ISSRateBps != 0 && (regime != SimplesNone || p.SpecialRegime != SpecialNone)) { // E0600, E0604, E0625
+		return nil, ErrInvalidISSRate
+	}
+	im := strings.TrimSpace(p.EmitterRegistration)
+	if len([]rune(im)) > maxRegistration {
+		return nil, ErrInvalidRegistration
 	}
 	tribMun := onlyDigits(p.MunicipalServiceCode)
 	if tribMun != "" && !tribMunRe.MatchString(tribMun) {
@@ -286,6 +397,14 @@ func NewDPS(p NewDPSParams) (*DPS, error) {
 	nbs := onlyDigits(p.NBSCode)
 	if nbs != "" && !nbsRe.MatchString(nbs) {
 		return nil, ErrInvalidNBS
+	}
+	if p.IBSCBS != nil {
+		if !p.IBSCBS.valid() {
+			return nil, ErrInvalidIBSCBS
+		}
+		if nbs == "" {
+			return nil, ErrInvalidNBS
+		}
 	}
 	var toma *Tomador
 	if p.Tomador != nil {
@@ -313,6 +432,11 @@ func NewDPS(p NewDPSParams) (*DPS, error) {
 		EmitterMunicipalityCode: emitMun,
 		ServiceCode:             service,
 		Regime:                  regime,
+		EmitterRegistration:     im,
+		SpecialRegime:           p.SpecialRegime,
+		ISSRateBps:              p.ISSRateBps,
+		ApproxTaxes:             p.ApproxTaxes,
+		IBSCBS:                  p.IBSCBS,
 		SimplesTaxRateBps:       p.SimplesTaxRateBps,
 		Tomador:                 toma,
 		MunicipalServiceCode:    tribMun,

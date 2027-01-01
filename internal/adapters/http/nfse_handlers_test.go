@@ -45,6 +45,16 @@ func (f *httpFakeADN) Find(context.Context, string, string) (nfse.Receipt, error
 	return nfse.Receipt{}, nfse.ErrNotFound
 }
 
+func (f *httpFakeADN) SendEvent(context.Context, string, string, []byte) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return []byte("<evento/>"), f.err
+}
+
+func (f *httpFakeADN) FindEvent(context.Context, string, string, string) ([]byte, error) {
+	return nil, nfse.ErrNotFound
+}
+
 type httpFakeImporter struct {
 	err  error
 	meta custody.A1Meta
@@ -109,7 +119,7 @@ func newNFSeFixture(t *testing.T, enabled bool) *nfseFixture {
 	cfg := httpadapter.Config{Admin: admin, TenantAuth: auth, AdminAuth: auth, WebhookAuth: auth}
 	if enabled {
 		cfg.NFSe = app.NewNFSeService(deps, app.NFSeDeps{
-			Store: store, Certs: store.NFSeCerts(), Signer: signer, ADN: fa, Importer: imp,
+			Store: store, Certs: store.NFSeCerts(), Signer: signer, ADN: fa, Events: fa, Importer: imp, Layout: nfse.Layout102,
 		})
 	}
 	return &nfseFixture{handler: httpadapter.NewServer(cfg).Router(), tenantID: tn.ID(), adn: fa, imp: imp}
@@ -146,6 +156,7 @@ func TestNFSeRoutesUnavailableWhenDisabled(t *testing.T) {
 	for _, rt := range []struct{ method, path string }{
 		{http.MethodPost, "/v1/nfse"},
 		{http.MethodGet, "/v1/nfse/x"},
+		{http.MethodPost, "/v1/nfse/x/cancel"},
 		{http.MethodGet, "/v1/nfse/x/xml"},
 		{http.MethodGet, "/v1/nfse/x/pdf"},
 		{http.MethodPut, "/v1/nfse-certificates"},
@@ -378,6 +389,90 @@ func TestNFSeCompetenciaFormats(t *testing.T) {
 		}
 		if got := decodeMap(t, rec)["competencia"]; got != tc.want {
 			t.Errorf("%q: competencia = %v, want %s", tc.in, got, tc.want)
+		}
+	}
+}
+
+func naoOptanteBody() map[string]any {
+	b := nfseBody()
+	delete(b, "aliquota_simples_bps")
+	b["simples_nacional"] = "nao_optante"
+	b["inscricao_municipal"] = "12345"
+	b["tributos_aproximados_bps"] = map[string]any{"federal": 1345, "municipal": 500}
+	b["ibs_cbs"] = map[string]any{"classificacao": "200052", "indicador_operacao": "100301"}
+	return b
+}
+
+func TestNFSeEmitNaoOptanteOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newNFSeFixture(t, true)
+	if rec := do(t, f.handler, http.MethodPost, "/v1/nfse", tenantToken, idem("ok"), naoOptanteBody()); rec.Code != http.StatusCreated {
+		t.Fatalf("emit = %d %s", rec.Code, rec.Body.String())
+	}
+	for code, mut := range map[string]func(map[string]any){
+		"nfse_invalid_regime":               func(b map[string]any) { b["simples_nacional"] = "real" },
+		"nfse_invalid_regime_especial":      func(b map[string]any) { b["regime_especial"] = "x" },
+		"nfse_invalid_aliquota_iss":         func(b map[string]any) { b["aliquota_iss_bps"] = 900 },
+		"nfse_invalid_tributos_aproximados": func(b map[string]any) { delete(b, "tributos_aproximados_bps") },
+		"nfse_invalid_ibs_cbs":              func(b map[string]any) { delete(b, "ibs_cbs") },
+		"nfse_invalid_inscricao_municipal":  func(b map[string]any) { b["inscricao_municipal"] = "1234567890123456" },
+	} {
+		b := naoOptanteBody()
+		mut(b)
+		rec := do(t, f.handler, http.MethodPost, "/v1/nfse", tenantToken, idem(code), b)
+		if rec.Code != http.StatusBadRequest || decodeMap(t, rec)["code"] != code {
+			t.Errorf("%s: %d %s", code, rec.Code, rec.Body.String())
+		}
+	}
+	for _, regime := range []string{"profissional_autonomo", "sociedade_profissionais"} {
+		b := naoOptanteBody()
+		b["regime_especial"] = regime
+		if rec := do(t, f.handler, http.MethodPost, "/v1/nfse", tenantToken, idem(regime), b); rec.Code != http.StatusCreated {
+			t.Errorf("%s = %d %s", regime, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestNFSeCancelOverHTTP(t *testing.T) {
+	t.Parallel()
+	f := newNFSeFixture(t, true)
+	rec := do(t, f.handler, http.MethodPost, "/v1/nfse", tenantToken, idem("k"), nfseBody())
+	id, _ := decodeMap(t, rec)["id"].(string)
+	path := "/v1/nfse/" + id + "/cancel"
+	body := map[string]any{"codigo": "erro_emissao", "motivo": "Valor digitado errado na nota"}
+
+	if rec := do(t, f.handler, http.MethodPost, path, "", nil, body); rec.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated = %d", rec.Code)
+	}
+	if rec := do(t, f.handler, http.MethodPost, "/v1/nfse/nope/cancel", tenantToken, nil, body); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown = %d", rec.Code)
+	}
+	rec = do(t, f.handler, http.MethodPost, path, tenantToken, nil, map[string]any{"codigo": "x", "motivo": "Valor digitado errado na nota"})
+	if rec.Code != http.StatusBadRequest || decodeMap(t, rec)["code"] != "nfse_invalid_motivo" {
+		t.Errorf("unknown code = %d %s", rec.Code, rec.Body.String())
+	}
+	f.adn.mu.Lock()
+	f.adn.err = &nfse.BusinessError{Items: []nfse.BusinessErrorItem{{Code: "E0822", Message: "prazo expirou"}}}
+	f.adn.mu.Unlock()
+	rec = do(t, f.handler, http.MethodPost, path, tenantToken, nil, body)
+	got := decodeMap(t, rec)
+	em, _ := got["emission"].(map[string]any)
+	if rec.Code != http.StatusUnprocessableEntity || got["code"] != "nfse_rejected" || em["status"] != "authorized" ||
+		!strings.Contains(rec.Body.String(), "E0822") {
+		t.Errorf("refused = %d %s", rec.Code, rec.Body.String())
+	}
+	f.adn.mu.Lock()
+	f.adn.err = nil
+	f.adn.mu.Unlock()
+	rec = do(t, f.handler, http.MethodPost, path, tenantToken, nil, body)
+	got = decodeMap(t, rec)
+	if rec.Code != http.StatusOK || got["status"] != "cancelled" || got["cancelada_em"] == nil || got["motivo_cancelamento"] != "Valor digitado errado na nota" {
+		t.Errorf("cancel = %d %s", rec.Code, rec.Body.String())
+	}
+	// The document stays available after the cancellation.
+	for _, doc := range []string{"xml", "pdf"} {
+		if rec := do(t, f.handler, http.MethodGet, "/v1/nfse/"+id+"/"+doc, tenantToken, nil, nil); rec.Code != http.StatusOK {
+			t.Errorf("%s = %d", doc, rec.Code)
 		}
 	}
 }

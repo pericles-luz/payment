@@ -59,6 +59,14 @@ chamam `POST /v1/nfse`. O go-mei-das deixa de emitir por conta própria.
    `nfse.certificate.set` com quem, qual empresa e quando. Nunca grava o arquivo, a senha nem
    o CNPJ.
 
+8. **e-CPF (01/01/2027).** Um A1 de pessoa física é aceito para o CNPJ que a empresa informa.
+   O certificado não traz esse CNPJ, então o gateway deixa de garantir sozinho que o titular
+   responde por ele: a garantia passa a ser a regra E0718 da Sefin, que recusa a nota de quem não
+   é titular do MEI, responsável legal ou procurador. Um A1 alheio ao CNPJ, portanto, não emite
+   nada. O CPF, que vem no nome do certificado, não é copiado para os metadados.
+9. **Cancelamento.** O evento 101101 é assinado com o mesmo A1. O identificador dele é fixo por
+   nota, então repetir não registra dois. O documento do evento fica em `nfse_emissions`.
+
 ## Consequências
 
 - **Dados pessoais.** O tomador pode ser pessoa física, com CPF. O documento e o nome dele

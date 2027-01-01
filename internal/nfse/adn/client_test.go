@@ -414,3 +414,76 @@ func TestFind(t *testing.T) {
 		t.Error("malformed id accepted")
 	}
 }
+
+const eventChave = "35503081247064135000184000000000000126110000000017"
+
+func TestSendAndFindEvent(t *testing.T) {
+	var gotPath, gotBody string
+	ts := startADN(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.Method + " " + r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"eventoXmlGZipB64": gzipB64(t, "<evento/>")})
+	})
+	c := newMTLSClient(t, ts, provisionSigner(t, "tenant-A"), "tenant-A")
+
+	event, err := c.SendEvent(context.Background(), "tenant-A", eventChave, []byte("<pedRegEvento/>"))
+	if err != nil || string(event) != "<evento/>" || gotPath != "POST /nfse/"+eventChave+"/eventos" {
+		t.Fatalf("SendEvent = %q, %v, path %s", event, err, gotPath)
+	}
+	var req map[string]string
+	if err := json.Unmarshal([]byte(gotBody), &req); err != nil {
+		t.Fatal(err)
+	}
+	if dec := gunzipB64Test(t, req["pedidoRegistroEventoXmlGZipB64"]); dec != "<pedRegEvento/>" {
+		t.Errorf("request body = %s", gotBody)
+	}
+	event, err = c.FindEvent(context.Background(), "tenant-A", eventChave, nfse.CancelEvent)
+	if err != nil || string(event) != "<evento/>" || gotPath != "GET /nfse/"+eventChave+"/eventos/101101/1" {
+		t.Fatalf("FindEvent = %q, %v, path %s", event, err, gotPath)
+	}
+	for _, chave := range []string{"", "../x", eventChave[:49]} {
+		var te *nfse.TransportError
+		if _, err := c.SendEvent(context.Background(), "tenant-A", chave, nil); !errors.As(err, &te) {
+			t.Errorf("SendEvent(%q) = %v", chave, err)
+		}
+		if _, err := c.FindEvent(context.Background(), "tenant-A", chave, nfse.CancelEvent); !errors.As(err, &te) {
+			t.Errorf("FindEvent(%q) = %v", chave, err)
+		}
+	}
+}
+
+func TestEventErrors(t *testing.T) {
+	status, body := 0, ""
+	ts := startADN(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	})
+	c := newMTLSClient(t, ts, provisionSigner(t, "tenant-A"), "tenant-A")
+	refusal := `{"erros":[{"codigo":"E0822","descricao":"prazo"}]}`
+	for _, tc := range []struct {
+		status  int
+		body    string
+		refused bool
+	}{{400, refusal, true}, {200, refusal, true}, {500, refusal, false}, {429, refusal, false}, {400, `{}`, false}} {
+		status, body = tc.status, tc.body
+		_, err := c.SendEvent(context.Background(), "tenant-A", eventChave, []byte("x"))
+		be, refused := nfse.AsBusinessError(err)
+		if err == nil || refused != tc.refused || (refused && be.Items[0].Code != "E0822") {
+			t.Errorf("%d %s: %v", tc.status, tc.body, err)
+		}
+	}
+	status, body = 404, `{}`
+	if _, err := c.FindEvent(context.Background(), "tenant-A", eventChave, nfse.CancelEvent); !errors.Is(err, nfse.ErrNotFound) {
+		t.Errorf("404: %v", err)
+	}
+	status, body = 200, `{}`
+	if _, err := c.FindEvent(context.Background(), "tenant-A", eventChave, nfse.CancelEvent); err == nil || errors.Is(err, nfse.ErrNotFound) {
+		t.Errorf("empty 200: %v", err)
+	}
+}

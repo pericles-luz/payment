@@ -35,10 +35,15 @@ func fixture(t *testing.T, repl ...string) []byte {
 // white space collapsed.
 func textOf(t *testing.T, xml []byte) string {
 	t.Helper()
-	pdf, err := danfse.Render(context.Background(), xml)
+	pdf, err := danfse.Render(context.Background(), xml, false)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
+	return pdfText(t, pdf)
+}
+
+func pdfText(t *testing.T, pdf []byte) string {
+	t.Helper()
 	r, err := reader.Parse(pdf)
 	if err != nil {
 		t.Fatalf("parse PDF: %v", err)
@@ -177,10 +182,20 @@ func TestRenderLongTexts(t *testing.T) {
 	}
 }
 
+func TestRenderCancelledHasTheWatermark(t *testing.T) {
+	pdf, err := danfse.Render(context.Background(), fixture(t), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := pdfText(t, pdf); !strings.Contains(text, "CANCELADA") {
+		t.Errorf("no watermark in %s", text)
+	}
+}
+
 func TestRenderRejectsWhatIsNotAnNFSe(t *testing.T) {
 	for _, xml := range []string{"", "not xml", "<NFSe/>", "<DPS/>",
 		`<!DOCTYPE x [<!ENTITY a "b">]><NFSe><infNFSe Id="NFS1"/></NFSe>`} {
-		if pdf, err := danfse.Render(context.Background(), []byte(xml)); err == nil || pdf != nil {
+		if pdf, err := danfse.Render(context.Background(), []byte(xml), false); err == nil || pdf != nil {
 			t.Errorf("Render(%q) = %d bytes, %v; want an error", xml, len(pdf), err)
 		}
 	}
@@ -189,14 +204,14 @@ func TestRenderRejectsWhatIsNotAnNFSe(t *testing.T) {
 // The renderer is shared by every request; the same XML gives the same bytes.
 func TestRenderConcurrently(t *testing.T) {
 	xml := fixture(t)
-	want, err := danfse.Render(context.Background(), xml)
+	want, err := danfse.Render(context.Background(), xml, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if got, err := danfse.Render(context.Background(), xml); err != nil || !bytes.Equal(got, want) {
+			if got, err := danfse.Render(context.Background(), xml, false); err != nil || !bytes.Equal(got, want) {
 				t.Errorf("differs: %d bytes, %v", len(got), err)
 			}
 		})

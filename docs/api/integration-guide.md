@@ -429,7 +429,8 @@ Processe fora do ciclo da requisição: responda 2xx, enfileire, trabalhe depois
 ## 13. NFS-e — emissão de Nota Fiscal de Serviço
 
 O gateway emite NFS-e no **padrão nacional** (ADN / Sefin Nacional) em nome da
-empresa-cliente, para prestadores do **Simples Nacional** (MEI ou ME/EPP). A rota é
+empresa-cliente, para prestadores do **Simples Nacional** (MEI ou ME/EPP) e para os **não
+optantes** (empresa fora do Simples e pessoa física com CNPJ). O CNPJ pode ter letras. A rota é
 **gratuita** enquanto não houver preço configurado, mas **cada emissão autorizada é
 contada** (`nfse.emit`) e aparece no Consumo e nas Faturas — exatamente como as demais
 rotas faturáveis. Rejeições do ADN e falhas de transporte não contam.
@@ -446,6 +447,11 @@ e importa a chave privada como **não exportável** no Vault. Arquivo e senha n�
 guardados nem devolvidos. Para rotacionar, envie o certificado novo pela mesma rota —
 um que vença **antes** do atual é recusado (`409 nfse_cert_older`). Consulte a
 validade em `GET /v1/nfse-certificates/{cnpj}` (`expires_in_days`).
+
+Também serve o **e-CPF A1 de quem responde pelo CNPJ** (titular do MEI, responsável legal ou
+procurador). O gateway não tem como conferir esse vínculo: quem confere é o governo, em cada
+nota (rejeição `E0718`). Com e-CPF, o governo pode recusar o **cancelamento** pela API
+(`E0812`); nesse caso, cancele pelo portal nacional.
 
 ### 13.2 Emitir
 
@@ -476,11 +482,43 @@ Idempotency-Key: fatura:2026-0010
 - `codigo_tributacao_municipal` (cTribMun, 3 dígitos) e `codigo_nbs` (cNBS, 9 dígitos) são
   opcionais; envie-os quando o município os exige (São Paulo usa `001` e a NBS do serviço).
 - `simples_nacional`: `mei` (padrão, sem alíquota) ou `me_epp` (exige
-  `aliquota_simples_bps`, a alíquota aproximada do Simples; 600 = 6,00%).
+  `aliquota_simples_bps`, a alíquota aproximada do Simples; 600 = 6,00%) ou `nao_optante`
+  (veja abaixo).
+- `inscricao_municipal`: só quando o município cadastrou o prestador no CNC. O governo a exige
+  nesse caso (`E0116`) e a recusa nos outros (`E0120`).
+- `ibs_cbs`: `classificacao` (cClassTrib) e `indicador_operacao` (cIndOp). Exige `codigo_nbs`.
+  Os valores de IBS e CBS são calculados pelo governo e, desde 2027, **somam-se** ao total da
+  nota: `valor_cents` é o serviço sem eles.
 - Resposta `201`: `id`, `status` (`authorized`), `chave_acesso`, `numero_nfse`,
   `numero_dps`, `serie`.
 
-### 13.3 Documentos
+Para `nao_optante`, troque `aliquota_simples_bps` por:
+
+```json
+"simples_nacional": "nao_optante",
+"codigo_nbs": "1.1301.10.00",
+"tributos_aproximados_bps": { "federal": 1345, "estadual": 0, "municipal": 200 },
+"ibs_cbs": { "classificacao": "200052", "indicador_operacao": "100301" }
+```
+
+- `regime_especial` (`profissional_autonomo` ou `sociedade_profissionais`): só se a prefeitura
+  cadastrou o prestador assim.
+- `aliquota_iss_bps`: só em município **sem** convênio ativo com o sistema nacional. Nos
+  outros, o governo usa a alíquota do município e recusa a informada (`E0617`).
+
+### 13.3 Cancelar
+
+```http
+POST /v1/nfse/{id}/cancel
+{ "codigo": "servico_nao_prestado", "motivo": "Cliente desistiu da consulta" }
+```
+
+`codigo` é `erro_emissao`, `servico_nao_prestado` ou `outros`; `motivo` tem de 15 a 255
+caracteres. Pode ser repetido sem risco. O prazo é do município: fora dele, a resposta é
+`422 nfse_rejected` e a nota continua `authorized`. O PDF de uma nota cancelada sai com a marca
+"CANCELADA". Para emitir de novo, use outra `Idempotency-Key`.
+
+### 13.4 Documentos
 
 | Rota | Retorna |
 |---|---|
@@ -488,7 +526,7 @@ Idempotency-Key: fatura:2026-0010
 | `GET /v1/nfse/{id}/xml` | O XML autorizado devolvido pelo ADN. |
 | `GET /v1/nfse/{id}/pdf` | O DANFSe v2.0 (NT 008), gerado pelo payment a partir do XML autorizado. `404` (`nfse_pdf_unavailable`) se a nota não foi autorizada ou se o XML dela não foi guardado. |
 
-### 13.4 Erros
+### 13.5 Erros
 
 Os erros de NFS-e trazem `code` estável, além de `error`:
 
@@ -496,6 +534,7 @@ Os erros de NFS-e trazem `code` estável, além de `error`:
 |---|---|---|
 | 400 | `nfse_invalid_*` | Corrigir o campo indicado. |
 | 409 | `nfse_in_flight` | Repetir com a mesma chave após `Retry-After`. |
+| 409 | `nfse_not_cancellable` | Só uma nota autorizada pode ser cancelada. |
 | 422 | `nfse_no_certificate`, `nfse_certificate_expired`, `nfse_certificate_cnpj_mismatch` | Enviar/renovar o A1 do CNPJ. |
 | 422 | `nfse_rejected` | Ler `emission.rejeicao_*` (código do ADN); corrigir e emitir com **outra** chave. |
 | 422 | `nfse_key_reused` | A tentativa anterior com esta chave ficou sem resposta, e esta traz outro valor, tomador, série ou município. Repita com os dados originais. |

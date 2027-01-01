@@ -384,3 +384,63 @@ func TestNFSeEmitDefaultsCompetenciaToEmissionDate(t *testing.T) {
 		t.Fatalf("competencia = %+v, want %+v", em.Competencia, want)
 	}
 }
+
+type fakeEvents struct {
+	calls int
+	err   error
+}
+
+func (f *fakeEvents) SendEvent(context.Context, string, string, []byte) ([]byte, error) {
+	f.calls++
+	return []byte("<evento/>"), f.err
+}
+
+func (f *fakeEvents) FindEvent(context.Context, string, string, string) ([]byte, error) {
+	return nil, nfse.ErrNotFound
+}
+
+func TestNFSeCancel(t *testing.T) {
+	t.Parallel()
+	h := newNFSeHarness(t)
+	ctx := context.Background()
+	const why = "Serviço não foi prestado ao cliente"
+	em, err := h.svc.Emit(ctx, h.input("k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.Cancel(ctx, h.tenant, em.ID, nfse.CancelNotProvided, why); !errors.Is(err, app.ErrNFSeCancelUnavailable) {
+		t.Fatalf("without event client: %v", err)
+	}
+	ev := &fakeEvents{err: &nfse.BusinessError{Items: []nfse.BusinessErrorItem{{Code: "E0822", Message: "prazo"}}}}
+	nd := h.nd
+	nd.Events = ev
+	svc := app.NewNFSeService(h.deps, nd)
+	if _, err := svc.Cancel(ctx, "other-tenant", em.ID, nfse.CancelNotProvided, why); !errors.Is(err, shared.ErrNotFound) {
+		t.Fatalf("other tenant: %v", err)
+	}
+	if _, ok := nfse.AsBusinessError(second(svc.Cancel(ctx, h.tenant, em.ID, nfse.CancelNotProvided, why))); !ok {
+		t.Fatal("refusal must surface")
+	}
+	if got, _ := svc.Get(ctx, h.tenant, em.ID); got.Status != nfse.StatusAuthorized {
+		t.Fatalf("a refused cancellation changed the emission: %s", got.Status)
+	}
+	ev.err = nil
+	for range 2 { // the repetition answers from the record
+		got, err := svc.Cancel(ctx, h.tenant, em.ID, nfse.CancelNotProvided, why)
+		if err != nil || got.Status != nfse.StatusCancelled || got.CancelReason != why || !got.CancelledAt.Equal(nfseNow) {
+			t.Fatalf("cancel = %+v, %v", got, err)
+		}
+	}
+	if ev.calls != 2 {
+		t.Errorf("events sent = %d, want 2 (one refused, one accepted)", ev.calls)
+	}
+	// The same key returns the cancelled note; it is still counted once.
+	if again, err := svc.Emit(ctx, h.input("k")); err != nil || again.Status != nfse.StatusCancelled {
+		t.Errorf("replay = %s, %v", again.Status, err)
+	}
+	if refs := h.ledger(t); len(refs) != 1 {
+		t.Errorf("ledger = %v", refs)
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
